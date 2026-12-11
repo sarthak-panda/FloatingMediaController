@@ -36,17 +36,33 @@ jobs:
         with:
           node-version: 22
 
-      - name: Validate manifest and scripts
+      - name: Validate manifests and scripts
         run: |
-          node -e "const m=JSON.parse(require('fs').readFileSync('extension/manifest.json','utf8')); if(m.manifest_version!==3) throw new Error('Not MV3'); for (const f of [m.background.service_worker, ...m.content_scripts.flatMap(c=>c.js), ...Object.values(m.icons)]) require('fs').accessSync('extension/'+f); console.log('manifest', m.version, 'ok')"
-          node --check extension/background.js
-          node --check extension/content.js
+          node -e "
+            const fs = require('fs');
+            const check = (file, bg) => {
+              const m = JSON.parse(fs.readFileSync('extension/' + file, 'utf8'));
+              if (m.manifest_version !== 3) throw new Error(file + ': not MV3');
+              const scripts = [...bg(m), ...m.content_scripts.flatMap((c) => c.js), ...Object.values(m.icons)];
+              for (const f of scripts) fs.accessSync('extension/' + f);
+              if (!m.content_scripts.some((c) => c.world === 'MAIN' && c.js.includes('page-hook.js'))) throw new Error(file + ': page hook missing');
+              return m.version;
+            };
+            const chromium = check('manifest.json', (m) => [m.background.service_worker]);
+            const firefox = check('manifest.firefox.json', (m) => m.background.scripts);
+            if (chromium !== firefox) throw new Error('manifest versions differ: ' + chromium + ' vs ' + firefox);
+            console.log('manifests', chromium, 'ok');
+          "
+          for f in extension/*.js; do node --check "$f"; done
 
-      - name: Package extension
+      - name: Package extension (Chromium and Firefox)
         run: |
           VERSION=$(node -p "require('./extension/manifest.json').version")
-          mkdir -p dist
-          (cd extension && zip -r -X "../dist/FloatingMediaController-Extension-$VERSION.zip" .)
+          mkdir -p dist build/chromium build/firefox
+          cp -r extension/* build/chromium/ && rm build/chromium/manifest.firefox.json
+          cp -r extension/* build/firefox/ && mv build/firefox/manifest.firefox.json build/firefox/manifest.json
+          (cd build/chromium && zip -r -X "../../dist/FloatingMediaController-Extension-$VERSION.zip" .)
+          (cd build/firefox && zip -r -X "../../dist/FloatingMediaController-Extension-Firefox-$VERSION.zip" .)
 
       - uses: actions/upload-artifact@v7
         with:

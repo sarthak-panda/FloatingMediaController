@@ -43,6 +43,17 @@ public sealed class BrowserBridgeServer : IDisposable
     private const string WebSocketGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     private const int MaxMessageBytes = 1 << 20;
 
+    // Bounds that keep one misbehaving client (or a flood of them) from exhausting memory.
+    internal const int MaxConnections = 64; // one per browser profile is the normal case
+    internal const int MaxTabsPerConnection = 1000;
+    internal const int MaxQueuedCommands = 2048;
+
+    // State fan-out is serialized and coalesced: bursts of messages produce one snapshot, built after the
+    // last of them, and snapshots are never delivered out of order.
+    private static readonly TimeSpan StateCoalesce = TimeSpan.FromMilliseconds(15);
+    private int _stateDirty;
+    private int _statePumping;
+
     private readonly ConcurrentDictionary<int, BridgeConnection> _connections = new();
     private readonly CancellationTokenSource _cts = new();
     private TcpListener? _listener;
@@ -63,6 +74,10 @@ public sealed class BrowserBridgeServer : IDisposable
         _ = AcceptLoopAsync(listener, _cts.Token);
         Log.Info($"Browser bridge listening on ws://127.0.0.1:{port}");
     }
+
+    /// <summary>The id of the (first) connection that said hello as this browser, or 0. For tests.</summary>
+    internal int ConnectionIdOf(string browser) =>
+        _connections.Values.Where(c => c.Browser == browser).Select(c => c.Id).DefaultIfEmpty(0).Min();
 
     /// <summary>Queues a JSON command for one extension connection.</summary>
     public bool Send(int connectionId, object payload)
@@ -137,6 +152,21 @@ public sealed class BrowserBridgeServer : IDisposable
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or SocketException)
         {
+            return;
+        }
+
+        if (_connections.Count >= MaxConnections)
+        {
+            try
+            {
+                await socket.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Too many connections", CancellationToken.None);
+            }
+            catch
+            {
+                // Ignore.
+            }
+
+            socket.Dispose();
             return;
         }
 
@@ -261,7 +291,7 @@ public sealed class BrowserBridgeServer : IDisposable
                     break;
 
                 case "tabRemoved":
-                    if (root.TryGetProperty("tabId", out var id) && id.TryGetInt64(out var tabId))
+                    if (TryGetId(root, out var tabId))
                     {
                         connection.RemoveTab(tabId);
                     }
@@ -278,9 +308,7 @@ public sealed class BrowserBridgeServer : IDisposable
 
     internal static TabState? ParseTab(JsonElement element)
     {
-        if (element.ValueKind != JsonValueKind.Object ||
-            !element.TryGetProperty("tabId", out var idElement) ||
-            !idElement.TryGetInt64(out var tabId))
+        if (element.ValueKind != JsonValueKind.Object || !TryGetId(element, out var tabId))
         {
             return null;
         }
@@ -311,6 +339,16 @@ public sealed class BrowserBridgeServer : IDisposable
             GetBool(element, "canNext", true));
     }
 
+    /// <summary>
+    /// Reads "tabId". The JsonElement number readers throw (instead of failing) on other value kinds, and one
+    /// throw would end the whole connection, so check the kind first.
+    /// </summary>
+    private static bool TryGetId(JsonElement element, out long tabId)
+    {
+        tabId = 0;
+        return element.TryGetProperty("tabId", out var id) && id.ValueKind == JsonValueKind.Number && id.TryGetInt64(out tabId);
+    }
+
     private static string? GetString(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
@@ -320,6 +358,45 @@ public sealed class BrowserBridgeServer : IDisposable
             : fallback;
 
     private void RaiseStateChanged()
+    {
+        Volatile.Write(ref _stateDirty, 1);
+        if (Interlocked.CompareExchange(ref _statePumping, 1, 0) == 0)
+        {
+            _ = Task.Run(PumpStateAsync);
+        }
+    }
+
+    private async Task PumpStateAsync()
+    {
+        while (true)
+        {
+            // At most one snapshot per tick, however fast messages arrive.
+            await Task.Delay(StateCoalesce).ConfigureAwait(false);
+            if (Interlocked.Exchange(ref _stateDirty, 0) == 1)
+            {
+                try
+                {
+                    StateChanged?.Invoke(BuildState());
+                }
+                catch (Exception ex)
+                {
+                    Log.Error(ex, "Bridge state handler failed");
+                }
+
+                continue; // keep ticking while changes keep coming
+            }
+
+            Volatile.Write(ref _statePumping, 0);
+
+            // A change that arrived after the last check but before the flag was cleared: pump again.
+            if (Volatile.Read(ref _stateDirty) == 0 || Interlocked.CompareExchange(ref _statePumping, 1, 0) != 0)
+            {
+                return;
+            }
+        }
+    }
+
+    private BridgeState BuildState()
     {
         var tabs = new List<BrowserTabSnapshot>();
         var browsers = new List<string>();
@@ -355,7 +432,7 @@ public sealed class BrowserBridgeServer : IDisposable
             }
         }
 
-        StateChanged?.Invoke(new BridgeState(tabs, browsers));
+        return new BridgeState(tabs, browsers);
     }
 
     // ---------------------------------------------------------------- handshake helpers (unit tested)
@@ -479,7 +556,12 @@ public sealed class BrowserBridgeServer : IDisposable
     {
         private readonly object _gate = new();
         private readonly List<TabState> _tabs = new();
-        private readonly Channel<string> _outbox = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true });
+        // Bounded: an extension that stops reading cannot make the widget queue commands forever.
+        private readonly Channel<string> _outbox = Channel.CreateBounded<string>(new BoundedChannelOptions(MaxQueuedCommands)
+        {
+            SingleReader = true,
+            FullMode = BoundedChannelFullMode.Wait, // TryWrite then fails (Send returns false) instead of blocking
+        });
 
         public BridgeConnection(int id, WebSocket socket)
         {
@@ -494,6 +576,8 @@ public sealed class BrowserBridgeServer : IDisposable
         public volatile string? Browser;
 
         public bool Enqueue(string json) => _outbox.Writer.TryWrite(json);
+
+        internal int QueuedCommands => _outbox.Reader.Count;
 
         public void Complete() => _outbox.Writer.TryComplete();
 
@@ -515,7 +599,7 @@ public sealed class BrowserBridgeServer : IDisposable
             lock (_gate)
             {
                 _tabs.Clear();
-                _tabs.AddRange(tabs);
+                _tabs.AddRange(tabs.Take(MaxTabsPerConnection));
             }
         }
 
@@ -528,7 +612,7 @@ public sealed class BrowserBridgeServer : IDisposable
                 {
                     _tabs[index] = tab;
                 }
-                else
+                else if (_tabs.Count < MaxTabsPerConnection)
                 {
                     _tabs.Add(tab);
                 }

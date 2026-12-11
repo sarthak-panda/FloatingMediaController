@@ -20,6 +20,7 @@ internal static class AppMatcher
     private static readonly (string Prefix, string Process)[] PrefixAliases =
     {
         ("OperaSoftware.Opera", "opera"),
+        ("Mozilla.Firefox", "firefox"), // Microsoft Store build: "Mozilla.Firefox_n80bbvh6b1yt2!App"
     };
 
     /// <summary>All the names an AUMID could correspond to, most specific first.</summary>
@@ -128,6 +129,7 @@ internal static class BrowserIdentity
         "brave" => "brave",
         "opera" => "opera",
         "vivaldi" => "vivaldi",
+        "firefox" => "firefox",
         _ => null,
     };
 

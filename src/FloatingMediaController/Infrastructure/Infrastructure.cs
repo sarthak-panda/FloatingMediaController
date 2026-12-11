@@ -59,6 +59,9 @@ public sealed class AppSettings
     public bool IsCollapsed { get; set; }
 
     public int BridgePort { get; set; } = 47321;
+
+    /// <summary>Real DWM acrylic behind the widget (Windows 11 22H2+) instead of the translucent tint.</summary>
+    public bool AcrylicBackdrop { get; set; }
 }
 
 public sealed class SettingsService

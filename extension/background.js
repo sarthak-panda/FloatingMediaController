@@ -27,6 +27,7 @@ const tabs = new Map();
 // ------------------------------------------------------------------ browser detection
 
 async function detectBrowser() {
+  if (/Firefox\//.test(navigator.userAgent)) return "Firefox";
   try {
     if (navigator.brave && (await navigator.brave.isBrave())) return "Brave";
   } catch (_) {
@@ -297,8 +298,11 @@ chrome.runtime.onInstalled.addListener(async () => {
     const all = await chrome.tabs.query({ url: ["http://*/*", "https://*/*", "file:///*"] });
     for (const t of all) {
       if (t.id === undefined) continue;
+      // The page hook first: the content script relies on it for hidden media and site players.
       chrome.scripting
-        .executeScript({ target: { tabId: t.id, allFrames: true }, files: ["content.js"] })
+        .executeScript({ target: { tabId: t.id, allFrames: true }, files: ["page-hook.js"], world: "MAIN" })
+        .catch(() => {})
+        .then(() => chrome.scripting.executeScript({ target: { tabId: t.id, allFrames: true }, files: ["content.js"] }))
         .catch(() => {});
     }
   } catch (_) {
