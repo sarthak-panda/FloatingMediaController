@@ -1,0 +1,98 @@
+using System.Text;
+using FloatingMediaController.Services;
+using Xunit;
+
+namespace FloatingMediaController.Tests;
+
+public class BridgeHandshakeTests
+{
+    [Fact]
+    public void AcceptKey_MatchesRfc6455Example()
+    {
+        // RFC 6455 §1.3 sample handshake.
+        Assert.Equal("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", BrowserBridgeServer.ComputeAcceptKey("dGhlIHNhbXBsZSBub25jZQ=="));
+    }
+
+    [Fact]
+    public async Task RequestHead_IsParsedAndAcceptedFromExtensionOrigin()
+    {
+        const string raw =
+            "GET / HTTP/1.1\r\n" +
+            "Host: 127.0.0.1:47321\r\n" +
+            "Upgrade: websocket\r\n" +
+            "Connection: Upgrade\r\n" +
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+            "Sec-WebSocket-Version: 13\r\n" +
+            "Origin: chrome-extension://abcdefghijklmnopabcdefghijklmnop\r\n\r\n";
+
+        using var stream = new MemoryStream(Encoding.ASCII.GetBytes(raw + "trailing-frame-bytes"));
+        var head = await BrowserBridgeServer.ReadRequestHeadAsync(stream, CancellationToken.None);
+
+        Assert.NotNull(head);
+        Assert.Equal("GET", head!.Method);
+        Assert.Null(BrowserBridgeServer.Validate(head, out var key));
+        Assert.Equal("dGhlIHNhbXBsZSBub25jZQ==", key);
+
+        // Reader must stop exactly at the end of the headers.
+        Assert.Equal(raw.Length, stream.Position);
+    }
+
+    [Theory]
+    [InlineData("https://evil.example")]
+    [InlineData("null")]
+    [InlineData(null)]
+    public void WebPageOrigins_AreRejected(string? origin)
+    {
+        var headers = "GET / HTTP/1.1\r\nUpgrade: websocket\r\nSec-WebSocket-Key: x\r\nSec-WebSocket-Version: 13\r\n" +
+                      (origin is null ? string.Empty : $"Origin: {origin}\r\n") + "\r\n";
+        var head = BrowserBridgeServer.ParseRequestHead(headers);
+        Assert.Equal("403 Forbidden", BrowserBridgeServer.Validate(head, out _));
+    }
+
+    [Theory]
+    [InlineData("chrome-extension://abc", true)]
+    [InlineData("moz-extension://abc", true)]
+    [InlineData("http://localhost", false)]
+    public void OriginPolicy(string origin, bool allowed) =>
+        Assert.Equal(allowed, BrowserBridgeServer.IsAllowedOrigin(origin));
+}
+
+public class AppMatcherTests
+{
+    [Theory]
+    [InlineData("Chrome", "chrome", null, true)]
+    [InlineData("Chrome._crx_abcdef", "chrome", null, true)]
+    [InlineData("MSEdge", "msedge", null, true)]
+    [InlineData("Spotify.exe", "Spotify", null, true)]
+    [InlineData("vlc.exe", "vlc", null, true)]
+    [InlineData("308046B0AF4A39CB", "firefox", null, true)]
+    [InlineData("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", "Spotify", "SpotifyAB.SpotifyMusic_zpdnekdrzrea0", true)]
+    [InlineData("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic", "Microsoft.Media.Player", "Microsoft.ZuneMusic_8wekyb3d8bbwe", true)]
+    [InlineData("Chrome", "msedge", null, false)]
+    [InlineData("", "chrome", null, false)]
+    public void Matches(string appId, string process, string? family, bool expected) =>
+        Assert.Equal(expected, AppMatcher.Matches(appId, process, family));
+}
+
+public class BrowserIdentityTests
+{
+    [Fact]
+    public void ChromeSessions_AreHidden_WhenChromeExtensionConnected()
+    {
+        Assert.True(BrowserIdentity.IsCoveredByExtension("Chrome", new[] { "Chrome" }));
+        Assert.True(BrowserIdentity.IsCoveredByExtension("MSEdge", new[] { "Edge" }));
+        Assert.False(BrowserIdentity.IsCoveredByExtension("MSEdge", new[] { "Chrome" }));
+        Assert.False(BrowserIdentity.IsCoveredByExtension("308046B0AF4A39CB", new[] { "Chrome", "Edge", "Brave" }));
+    }
+}
+
+public class SiteNameTests
+{
+    [Theory]
+    [InlineData("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "YouTube")]
+    [InlineData("https://music.youtube.com/watch?v=1", "YouTube Music")]
+    [InlineData("https://open.spotify.com/track/1", "Spotify")]
+    [InlineData("https://example.org/video", "example.org")]
+    [InlineData("not a url", "Web")]
+    public void FromUrl(string url, string expected) => Assert.Equal(expected, SiteNames.FromUrl(url));
+}

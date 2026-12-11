@@ -1,0 +1,16 @@
+bin/
+obj/
+publish/
+dist/
+TestResults/
+artifacts/
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.rsuser
+*.DotSettings.user
+*.zip
+*.crx
+*.pem

@@ -1,0 +1,142 @@
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Interop;
+using FloatingMediaController.Infrastructure;
+using FloatingMediaController.Interop;
+using FloatingMediaController.ViewModels;
+
+namespace FloatingMediaController;
+
+public partial class MainWindow : Window
+{
+    private const int WheelStep = 5;
+    private const int NominalWidthDip = 368;
+
+    private readonly MainViewModel _viewModel;
+    private readonly SettingsService _settings;
+    private IntPtr _hwnd;
+
+    public MainWindow(MainViewModel viewModel, SettingsService settings)
+    {
+        InitializeComponent();
+        _viewModel = viewModel;
+        _settings = settings;
+        DataContext = viewModel;
+        SourceInitialized += OnSourceInitialized;
+        Closing += (_, _) => SavePosition();
+    }
+
+    private void OnSourceInitialized(object? sender, EventArgs e)
+    {
+        _hwnd = new WindowInteropHelper(this).Handle;
+
+        // True widget: no taskbar button, no Alt+Tab entry.
+        var style = NativeMethods.GetExStyle(_hwnd);
+        style |= NativeMethods.WS_EX_TOOLWINDOW;
+        style &= ~NativeMethods.WS_EX_APPWINDOW;
+        NativeMethods.SetExStyle(_hwnd, style);
+
+        RestorePosition();
+    }
+
+    /// <summary>Restores the saved position (physical pixels), clamped to a monitor that still exists.</summary>
+    private void RestorePosition()
+    {
+        var saved = _settings.Current;
+        var dpi = Math.Max(96u, NativeMethods.GetDpiForWindow(_hwnd));
+        var width = (int)(NominalWidthDip * dpi / 96.0);
+        const int probeHeight = 60;
+
+        int x, y;
+        var probe = new NativeMethods.RECT();
+        var monitor = IntPtr.Zero;
+        if (saved.WindowX is int sx && saved.WindowY is int sy)
+        {
+            probe = new NativeMethods.RECT { Left = sx, Top = sy, Right = sx + width, Bottom = sy + probeHeight };
+            monitor = NativeMethods.MonitorFromRect(ref probe, NativeMethods.MONITOR_DEFAULTTONULL);
+        }
+
+        if (monitor != IntPtr.Zero && TryGetWorkArea(monitor, out var work))
+        {
+            x = Math.Clamp(probe.Left, work.Left, Math.Max(work.Left, work.Right - width));
+            y = Math.Clamp(probe.Top, work.Top, Math.Max(work.Top, work.Bottom - probeHeight));
+        }
+        else
+        {
+            // First run, or the saved monitor is gone: top-right of the primary work area.
+            var origin = new NativeMethods.RECT { Left = 0, Top = 0, Right = 1, Bottom = 1 };
+            var primary = NativeMethods.MonitorFromRect(ref origin, NativeMethods.MONITOR_DEFAULTTOPRIMARY);
+            if (!TryGetWorkArea(primary, out work))
+            {
+                return;
+            }
+
+            x = work.Right - width - 16;
+            y = work.Top + 16;
+        }
+
+        NativeMethods.SetWindowPos(_hwnd, IntPtr.Zero, x, y, 0, 0,
+            NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+    }
+
+    private static bool TryGetWorkArea(IntPtr monitor, out NativeMethods.RECT work)
+    {
+        var info = new NativeMethods.MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.MONITORINFO>() };
+        if (monitor != IntPtr.Zero && NativeMethods.GetMonitorInfo(monitor, ref info))
+        {
+            work = info.rcWork;
+            return true;
+        }
+
+        work = default;
+        return false;
+    }
+
+    private void SavePosition()
+    {
+        if (_hwnd == IntPtr.Zero || !NativeMethods.GetWindowRect(_hwnd, out var rect))
+        {
+            return;
+        }
+
+        _settings.Current.WindowX = rect.Left;
+        _settings.Current.WindowY = rect.Top;
+        _settings.Save();
+    }
+
+    /// <summary>Drag the widget from any empty area.</summary>
+    private void DragSurface_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ButtonState != MouseButtonState.Pressed)
+        {
+            return;
+        }
+
+        if (e.ClickCount == 2 && _viewModel.ShowExpand)
+        {
+            _viewModel.IsCollapsed = false;
+            return;
+        }
+
+        try
+        {
+            DragMove();
+        }
+        catch (InvalidOperationException)
+        {
+            // Mouse released before the drag began.
+        }
+
+        SavePosition();
+    }
+
+    /// <summary>Mouse wheel anywhere over a row nudges that row's volume by 5%.</summary>
+    private void Row_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: SessionViewModel session } && session.HasVolume)
+        {
+            session.NudgeVolume(e.Delta > 0 ? WheelStep : -WheelStep);
+            e.Handled = true;
+        }
+    }
+}

@@ -1,0 +1,129 @@
+name: CI / CD
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+  PROJECT: src/FloatingMediaController/FloatingMediaController.csproj
+
+jobs:
+  extension:
+    name: Browser extension
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validate manifest and scripts
+        run: |
+          node -e "const m=JSON.parse(require('fs').readFileSync('extension/manifest.json','utf8')); if(m.manifest_version!==3) throw new Error('Not MV3'); for (const f of [m.background.service_worker, ...m.content_scripts.flatMap(c=>c.js), ...Object.values(m.icons)]) require('fs').accessSync('extension/'+f); console.log('manifest', m.version, 'ok')"
+          node --check extension/background.js
+          node --check extension/content.js
+
+      - name: Package extension
+        run: |
+          VERSION=$(node -p "require('./extension/manifest.json').version")
+          mkdir -p dist
+          (cd extension && zip -r -X "../dist/FloatingMediaController-Extension-$VERSION.zip" .)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: extension
+          path: dist/*.zip
+          if-no-files-found: error
+
+  build:
+    name: Windows app (build, test, publish)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Compute version
+        id: version
+        shell: pwsh
+        run: |
+          $v = '1.0.0'
+          if ($env:GITHUB_REF -like 'refs/tags/v*') { $v = $env:GITHUB_REF_NAME.TrimStart('v') }
+          "value=$v" >> $env:GITHUB_OUTPUT
+          "Version: $v"
+
+      - name: Restore
+        run: dotnet restore FloatingMediaController.sln
+
+      - name: Build
+        run: dotnet build FloatingMediaController.sln -c Release --no-restore -p:Version=${{ steps.version.outputs.value }}
+
+      - name: Test
+        run: dotnet test FloatingMediaController.sln -c Release --no-build --logger "trx;LogFileName=test-results.trx" --results-directory TestResults
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: TestResults
+          if-no-files-found: ignore
+
+      - name: Publish
+        shell: pwsh
+        run: |
+          $v = '${{ steps.version.outputs.value }}'
+          $common = @('-c','Release','-p:PublishSingleFile=true','-p:IncludeNativeLibrariesForSelfExtract=true','-p:DebugType=none',"-p:Version=$v")
+
+          # Small framework-dependent builds (needs .NET 8 Desktop Runtime)
+          dotnet publish $env:PROJECT -r win-x64   --self-contained false @common -o publish/win-x64
+          dotnet publish $env:PROJECT -r win-arm64 --self-contained false @common -o publish/win-arm64
+          # Self-contained x64 build (no runtime install needed)
+          dotnet publish $env:PROJECT -r win-x64   --self-contained true -p:EnableCompressionInSingleFile=true @common -o publish/win-x64-standalone
+
+          New-Item -ItemType Directory -Force dist | Out-Null
+          foreach ($flavor in 'win-x64','win-arm64','win-x64-standalone') {
+            Compress-Archive -Path "publish/$flavor/*" -DestinationPath "dist/FloatingMediaController-$v-$flavor.zip" -Force
+          }
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-app
+          path: dist/*.zip
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, extension]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*.zip
+          generate_release_notes: true
