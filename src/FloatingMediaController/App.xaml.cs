@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Windows;
 using FloatingMediaController.Infrastructure;
 using FloatingMediaController.ViewModels;
@@ -11,24 +12,38 @@ public partial class App : Application
     private MainViewModel? _viewModel;
     private SettingsService? _settings;
     private bool _errorShown;
+    private EventWaitHandle? _activateSignal;
+    private EventWaitHandle? _activateAck;
+    private RegisteredWaitHandle? _activateWait;
+
+    private const string MutexName = @"Local\FloatingMediaController.SingleInstance";
+    private const string ActivateName = @"Local\FloatingMediaController.Activate";
+    private const string AckName = @"Local\FloatingMediaController.ActivateAck";
 
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
 
-        _singleInstance = new Mutex(true, @"Local\FloatingMediaController.SingleInstance", out _ownsMutex);
-        if (!_ownsMutex)
+        if (!AcquireSingleInstance())
         {
-            // Another widget is already running (and owns the bridge port).
             Shutdown();
             return;
         }
+
+        ListenForActivation();
 
         DispatcherUnhandledException += (_, args) =>
         {
             Log.Error(args.Exception, "Unhandled UI exception");
             args.Handled = true;
             ShowErrorOnce(args.Exception);
+
+            // An error before the widget ever became visible would leave an invisible process holding the
+            // single-instance lock, so every later launch would silently exit. Quit instead.
+            if (MainWindow is not { IsVisible: true })
+            {
+                Shutdown(1);
+            }
         };
         AppDomain.CurrentDomain.UnhandledException += (_, args) => Log.Error(args.ExceptionObject as Exception, "Unhandled exception");
         TaskScheduler.UnobservedTaskException += (_, args) =>
@@ -62,6 +77,135 @@ public partial class App : Application
         _ = Task.Delay(TimeSpan.FromSeconds(5)).ContinueWith(_ => MemoryTrimmer.Trim(), TaskScheduler.Default);
     }
 
+    /// <summary>
+    /// Takes the single-instance lock. If another copy holds it, asks that copy to show itself; if it does not
+    /// answer (hung, or an older build stuck without a window), offers to end it and start fresh.
+    /// </summary>
+    private bool AcquireSingleInstance()
+    {
+        _singleInstance = new Mutex(true, MutexName, out _ownsMutex);
+        if (_ownsMutex)
+        {
+            return true;
+        }
+
+        if (SignalExistingInstance())
+        {
+            Log.Info("Another instance is running; asked it to show its window");
+            return false;
+        }
+
+        var others = Process.GetProcessesByName(Process.GetCurrentProcess().ProcessName)
+            .Where(p => p.Id != Environment.ProcessId)
+            .ToList();
+        var where = string.Join("\n", others.Select(p => $"  PID {p.Id}: {TryGetPath(p)}"));
+        Log.Info($"Another instance holds the lock but did not respond:\n{where}");
+
+        var answer = MessageBox.Show(
+            "Another copy of Floating Media Controller is already running but is not responding " +
+            "(it may be an older version that failed to show its window).\n\n" +
+            (where.Length > 0 ? where + "\n\n" : string.Empty) +
+            "End it and start this one?",
+            "Floating Media Controller",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+        if (answer != MessageBoxResult.Yes)
+        {
+            return false;
+        }
+
+        foreach (var p in others)
+        {
+            try
+            {
+                p.Kill();
+                p.WaitForExit(3000);
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, $"Could not end PID {p.Id}");
+            }
+        }
+
+        try
+        {
+            _ownsMutex = _singleInstance.WaitOne(TimeSpan.FromSeconds(3));
+        }
+        catch (AbandonedMutexException)
+        {
+            // The killed process held it; we own it now.
+            _ownsMutex = true;
+        }
+
+        if (!_ownsMutex)
+        {
+            MessageBox.Show("The other copy could not be closed. Please end it in Task Manager and try again.",
+                "Floating Media Controller", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+
+        return _ownsMutex;
+    }
+
+    private static bool SignalExistingInstance()
+    {
+        try
+        {
+            if (!EventWaitHandle.TryOpenExisting(ActivateName, out var activate))
+            {
+                return false; // Older build without activation support.
+            }
+
+            using (activate)
+            using (var ack = new EventWaitHandle(false, EventResetMode.AutoReset, AckName))
+            {
+                activate.Set();
+                return ack.WaitOne(TimeSpan.FromSeconds(3));
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Signalling the running instance failed");
+            return false;
+        }
+    }
+
+    private void ListenForActivation()
+    {
+        _activateSignal = new EventWaitHandle(false, EventResetMode.AutoReset, ActivateName);
+        _activateAck = new EventWaitHandle(false, EventResetMode.AutoReset, AckName);
+        _activateWait = ThreadPool.RegisterWaitForSingleObject(_activateSignal, (_, _) =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (MainWindow is not { } window)
+                {
+                    return;
+                }
+
+                window.Show();
+                if (window.WindowState == WindowState.Minimized)
+                {
+                    window.WindowState = WindowState.Normal;
+                }
+
+                window.Activate();
+                _activateAck?.Set();
+            });
+        }, null, Timeout.Infinite, executeOnlyOnce: false);
+    }
+
+    private static string TryGetPath(Process p)
+    {
+        try
+        {
+            return p.MainModule?.FileName ?? "?";
+        }
+        catch
+        {
+            return "?";
+        }
+    }
+
     private void ShowErrorOnce(Exception ex)
     {
         if (_errorShown)
@@ -86,6 +230,9 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _activateWait?.Unregister(null);
+        _activateSignal?.Dispose();
+        _activateAck?.Dispose();
         _viewModel?.Dispose();
         _settings?.Save();
 
