@@ -23,7 +23,7 @@
   ];
   const tracked = new Set();
   const touched = new WeakSet(); // elements the user controlled through the widget
-  const started = new WeakSet(); // elements that have started playing (a play/playing event), even if paused at once
+  const started = new WeakSet(); // elements that really started (see onMediaEvent), even if paused at once
   const gains = new WeakMap(); // element -> GainNode (Web Audio fallback)
   let primary = null;
   let reportTimer = 0;
@@ -141,7 +141,10 @@
     if (!el.isConnected && el.paused && !detached.includes(el)) return false;
     // An element paused right after it started (feed players autoplay and pause as you scroll) may not have
     // played a single frame yet; it is still media the user can resume.
-    const hasPlayed = !el.paused || (el.played && el.played.length > 0) || started.has(el);
+    // A background tab restored at startup calls play(), but the browser holds playback until the tab is
+    // shown: such an element is "not paused" yet has no data and makes no sound, so it is not media yet.
+    const hasPlayed =
+      (el.played && el.played.length > 0) || started.has(el) || (!el.paused && el.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA);
     if (!hasPlayed) return false;
     if (el.muted && el.loop && !touched.has(el)) return false; // background hero videos
     if (el.tagName === "VIDEO" && el.videoWidth > 0 && el.videoWidth < 32) return false; // pixel trackers
@@ -288,7 +291,7 @@
     const el = event.target;
     if (!(el instanceof HTMLMediaElement)) return;
     track(el);
-    if (event.type === "play" || event.type === "playing") {
+    if (event.type === "playing" || (event.type === "play" && document.visibilityState === "visible")) {
       primary = el;
       started.add(el);
     }
