@@ -92,6 +92,8 @@
       // The widget extrapolates the position while playing, so it is only re-sent on media events.
       position: Math.round((el.currentTime || 0) * 10) / 10,
       duration,
+      canPrevious: !!findSkipButton("previous"),
+      canNext: !!findSkipButton("next"),
     };
   }
 
@@ -123,7 +125,72 @@
     if (!(el instanceof HTMLMediaElement)) return;
     track(el);
     if (event.type === "play" || event.type === "playing") primary = el;
+    if (event.type === "loadedmetadata" || event.type === "play" || event.type === "playing") {
+      enforceWanted(el);
+      // Site players update their previous/next buttons a moment after a new track starts.
+      setTimeout(() => report(false), 1500);
+      setTimeout(() => report(false), 4000);
+    }
+    if (event.type === "volumechange") onVolumeChange(el);
     scheduleReport();
+  }
+
+  // ---------------------------------------------------------------- remembered volume
+  // Players such as YouTube re-apply their own saved level whenever a new track loads, which undid the level
+  // chosen in the widget. Remember it for this tab (across same-site page loads) and re-apply it per new track.
+
+  const WANTED_KEY = "__fmcWantedVolume";
+  const ENFORCE_MS = 4000;
+  let wanted = loadWanted(); // { volume?: number, muted?: boolean } | null
+  const enforcedSrc = new WeakMap(); // el -> media URL the wanted level was applied to
+  const enforceUntil = new WeakMap(); // el -> time until which page changes count as the player's reset
+  let lastOwnWrite = 0;
+
+  function loadWanted() {
+    try {
+      return JSON.parse(sessionStorage.getItem(WANTED_KEY) || "null");
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function saveWanted(change) {
+    wanted = { ...(wanted || {}), ...change };
+    try {
+      sessionStorage.setItem(WANTED_KEY, JSON.stringify(wanted));
+    } catch (_) {
+      /* storage blocked */
+    }
+  }
+
+  function applyWanted(el) {
+    if (!wanted || !alive) return;
+    lastOwnWrite = Date.now();
+    if (typeof wanted.volume === "number" && Math.abs(currentLevel(el) - wanted.volume) > 0.01) setVolume(el, wanted.volume);
+    if (typeof wanted.muted === "boolean" && el.muted !== wanted.muted) el.muted = wanted.muted;
+  }
+
+  function enforceWanted(el) {
+    if (!wanted) return;
+    const src = el.currentSrc || el.src || "";
+    if (enforcedSrc.get(el) === src) return;
+    enforcedSrc.set(el, src);
+    enforceUntil.set(el, Date.now() + ENFORCE_MS);
+    applyWanted(el);
+  }
+
+  function onVolumeChange(el) {
+    if (!wanted || Date.now() - lastOwnWrite < 150) return;
+    if (Date.now() < (enforceUntil.get(el) || 0)) {
+      setTimeout(() => applyWanted(el), 0); // the player resetting its level for the new track
+    } else if (!gains.has(el)) {
+      saveWanted({ volume: el.volume, muted: el.muted }); // the user changed it on the page itself
+    }
+  }
+
+  function currentLevel(el) {
+    const gain = gains.get(el);
+    return gain ? gain.gain.value : el.volume;
   }
 
   // ---------------------------------------------------------------- commands
@@ -186,6 +253,7 @@
     const level = Math.min(1, Math.max(0, Number(value)));
     if (!Number.isFinite(level)) return;
     touched.add(el);
+    lastOwnWrite = Date.now();
     const gain = gains.get(el);
     if (gain) {
       gain.gain.value = level;
@@ -218,7 +286,17 @@
     ],
   };
 
-  function clickSkipButton(which) {
+  /** Is this player control usable right now? (Used both to click it and to report whether skipping is possible.) */
+  function isUsable(button, generic) {
+    if (!button || button.disabled || button.getAttribute("aria-disabled") === "true") return false;
+    // YouTube's skip controls are links: they carry the target video's URL only when there is one
+    // (the previous button has none outside a playlist), and may sit hidden in the layout.
+    if (button.tagName === "A") return !!button.getAttribute("href");
+    // Generic aria-label matches must at least be on screen.
+    return !generic || button.offsetParent !== null;
+  }
+
+  function findSkipButton(which) {
     for (const selector of SKIP_BUTTONS[which]) {
       let button = null;
       try {
@@ -226,26 +304,15 @@
       } catch (_) {
         continue;
       }
-      // Known player buttons may be hidden by the layout yet still work (YouTube keeps the next link in a
-      // display:none button); only the generic aria-label matches must be visible to count.
-      const generic = selector.startsWith("[aria-label");
-      if (button && !button.disabled && button.getAttribute("aria-disabled") !== "true" && (!generic || button.offsetParent !== null)) {
-        button.click();
-        return true;
-      }
+      if (isUsable(button, selector.startsWith("[aria-label"))) return button;
     }
-    return false;
+    return null;
   }
 
-  function skip(el, which) {
-    if (clickSkipButton(which)) return;
-    if (!el) return;
-    // No playlist controls on the page: restart, or jump to the end (lets autoplay move on).
-    if (which === "previous") {
-      el.currentTime = 0;
-    } else if (Number.isFinite(el.duration) && el.duration > 0) {
-      el.currentTime = Math.max(0, el.duration - 0.25);
-    }
+  /** Clicks the page's own previous/next control. Without one the widget greys the button out, so nothing to do. */
+  function skip(which) {
+    const button = findSkipButton(which);
+    if (button) button.click();
   }
 
   function onCommand(msg) {
@@ -274,7 +341,11 @@
         for (const m of tracked) if (!m.paused) m.pause();
         break;
       case "setVolume":
-        if (el) setVolume(el, msg.volume);
+        if (el && Number.isFinite(Number(msg.volume))) {
+          saveWanted({ volume: Math.min(1, Math.max(0, Number(msg.volume))) });
+          enforcedSrc.set(el, el.currentSrc || el.src || "");
+          setVolume(el, msg.volume);
+        }
         break;
       case "seek":
         if (el && Number.isFinite(Number(msg.position)) && Number.isFinite(el.duration)) {
@@ -283,11 +354,13 @@
         break;
       case "next":
       case "previous":
-        skip(el, msg.cmd);
+        skip(msg.cmd);
         break;
       case "setMute":
         if (el) {
           touched.add(el);
+          saveWanted({ muted: !!msg.muted });
+          lastOwnWrite = Date.now();
           el.muted = !!msg.muted;
         }
         break;

@@ -21,7 +21,9 @@ public sealed record BrowserTabSnapshot(
     bool Paused,
     double Volume,
     bool Muted,
-    MediaTimeline? Timeline = null);
+    MediaTimeline? Timeline = null,
+    bool CanPrevious = true,
+    bool CanNext = true);
 
 public sealed record BridgeState(IReadOnlyList<BrowserTabSnapshot> Tabs, IReadOnlyList<string> ConnectedBrowsers)
 {
@@ -303,7 +305,10 @@ public sealed class BrowserBridgeServer : IDisposable
             GetBool(element, "paused", true),
             volume,
             GetBool(element, "muted", false),
-            timeline);
+            timeline,
+            // Extensions before 1.2 do not report these; keep their buttons enabled.
+            GetBool(element, "canPrevious", true),
+            GetBool(element, "canNext", true));
     }
 
     private static string? GetString(JsonElement element, string name) =>
@@ -344,7 +349,9 @@ public sealed class BrowserBridgeServer : IDisposable
                     tab.Paused,
                     tab.Volume,
                     tab.Muted,
-                    tab.Timeline));
+                    tab.Timeline,
+                    tab.CanPrevious,
+                    tab.CanNext));
             }
         }
 
@@ -465,7 +472,8 @@ public sealed class BrowserBridgeServer : IDisposable
     // ---------------------------------------------------------------- per-connection state
 
     internal sealed record TabState(
-        long TabId, string Title, string Url, string? FavIconUrl, bool Paused, double Volume, bool Muted, MediaTimeline? Timeline = null);
+        long TabId, string Title, string Url, string? FavIconUrl, bool Paused, double Volume, bool Muted, MediaTimeline? Timeline = null,
+        bool CanPrevious = true, bool CanNext = true);
 
     private sealed class BridgeConnection
     {

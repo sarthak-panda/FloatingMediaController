@@ -96,6 +96,19 @@ public class BridgeHandshakeTests
         using var live = System.Text.Json.JsonDocument.Parse("{\"tabId\":1,\"position\":10,\"duration\":null}");
         Assert.Null(BrowserBridgeServer.ParseTab(live.RootElement)!.Timeline);
     }
+
+    [Fact]
+    public void ParseTab_ReadsSkipAvailability_DefaultingToEnabled()
+    {
+        using var none = System.Text.Json.JsonDocument.Parse("{\"tabId\":1,\"canPrevious\":false,\"canNext\":true}");
+        var tab = BrowserBridgeServer.ParseTab(none.RootElement)!;
+        Assert.False(tab.CanPrevious);
+        Assert.True(tab.CanNext);
+
+        using var old = System.Text.Json.JsonDocument.Parse("{\"tabId\":1}");
+        var legacy = BrowserBridgeServer.ParseTab(old.RootElement)!;
+        Assert.True(legacy.CanPrevious && legacy.CanNext);
+    }
 }
 
 public class AppMatcherTests

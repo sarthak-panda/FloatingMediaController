@@ -27,6 +27,7 @@ public sealed class AudioMixerService : IDisposable
     private readonly MtaWorker _worker = new("FMC.CoreAudio");
     private readonly Dictionary<string, DeviceEntry> _devices = new(StringComparer.Ordinal);
     private readonly Dictionary<string, SessionEntry> _sessions = new(StringComparer.Ordinal);
+    private readonly Dictionary<uint, (float? Level, bool? Muted)> _wanted = new(); // per process, set from the widget
     private IMMDeviceEnumerator? _enumerator;
     private DeviceNotificationClient? _deviceClient;
     private bool _notifyQueued; // worker thread only
@@ -47,6 +48,11 @@ public sealed class AudioMixerService : IDisposable
         level = Math.Clamp(level, 0f, 1f);
         Post(() =>
         {
+            foreach (var pid in processIds)
+            {
+                _wanted[pid] = (level, _wanted.TryGetValue(pid, out var w) ? w.Muted : null);
+            }
+
             foreach (var session in _sessions.Values)
             {
                 if (!processIds.Contains(session.ProcessId))
@@ -73,6 +79,11 @@ public sealed class AudioMixerService : IDisposable
 
         Post(() =>
         {
+            foreach (var pid in processIds)
+            {
+                _wanted[pid] = (_wanted.TryGetValue(pid, out var w) ? w.Level : null, muted);
+            }
+
             foreach (var session in _sessions.Values)
             {
                 if (processIds.Contains(session.ProcessId) && session.Volume.SetMute(muted))
@@ -270,15 +281,44 @@ public sealed class AudioMixerService : IDisposable
         };
         entry.Events = new SessionEventsSink(this, key);
         control.RegisterAudioSessionNotification(entry.Events);
+        ApplyWanted(entry);
 
         _sessions[key] = entry;
         QueueNotify();
+    }
+
+    /// <summary>
+    /// Some players open a fresh audio session for every track, which starts at full volume. Re-apply the
+    /// level the user chose in the widget for that process.
+    /// </summary>
+    private void ApplyWanted(SessionEntry entry)
+    {
+        if (!_wanted.TryGetValue(entry.ProcessId, out var wanted))
+        {
+            return;
+        }
+
+        if (wanted.Level is float level && Math.Abs(entry.Level - level) > 0.005f && entry.Volume.SetLevel(level))
+        {
+            entry.Level = level;
+        }
+
+        if (wanted.Muted is bool muted && entry.Muted != muted && entry.Volume.SetMute(muted))
+        {
+            entry.Muted = muted;
+        }
     }
 
     internal void OnVolumeChanged(string key, float level, bool muted)
     {
         if (_sessions.TryGetValue(key, out var session))
         {
+            // Changed outside the widget (e.g. the Windows mixer): that is now what the user wants.
+            if (_wanted.ContainsKey(session.ProcessId))
+            {
+                _wanted[session.ProcessId] = (level, muted);
+            }
+
             session.Level = level;
             session.Muted = muted;
             QueueNotify();
@@ -310,6 +350,19 @@ public sealed class AudioMixerService : IDisposable
         }
     }
 
+    private static bool IsProcessAlive(uint processId)
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById((int)processId);
+            return !process.HasExited;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     internal void RemoveSession(string key)
     {
         if (!_sessions.Remove(key, out var session))
@@ -327,6 +380,11 @@ public sealed class AudioMixerService : IDisposable
         catch
         {
             // Session already torn down.
+        }
+
+        if (_wanted.ContainsKey(session.ProcessId) && !IsProcessAlive(session.ProcessId))
+        {
+            _wanted.Remove(session.ProcessId); // its id may be reused by an unrelated process
         }
 
         QueueNotify();

@@ -23,7 +23,35 @@ public partial class MainWindow : Window
         _settings = settings;
         DataContext = viewModel;
         SourceInitialized += OnSourceInitialized;
+        StateChanged += OnStateChanged;
         Closing += (_, _) => SavePosition();
+    }
+
+    /// <summary>The widget normally has no taskbar button; while minimized it gets one so it can be restored.</summary>
+    private void SetTaskbarButton(bool visible)
+    {
+        var style = NativeMethods.GetExStyle(_hwnd);
+        style = visible
+            ? (style & ~NativeMethods.WS_EX_TOOLWINDOW) | NativeMethods.WS_EX_APPWINDOW
+            : (style | NativeMethods.WS_EX_TOOLWINDOW) & ~NativeMethods.WS_EX_APPWINDOW;
+        NativeMethods.SetExStyle(_hwnd, style);
+        ShowInTaskbar = visible;
+    }
+
+    private void MinimizeToTaskbar_Click(object sender, RoutedEventArgs e)
+    {
+        SavePosition();
+        SetTaskbarButton(true);
+        WindowState = WindowState.Minimized;
+    }
+
+    private void OnStateChanged(object? sender, EventArgs e)
+    {
+        if (WindowState == WindowState.Normal && ShowInTaskbar)
+        {
+            SetTaskbarButton(false); // restored from the taskbar: back to a plain widget
+            Activate();
+        }
     }
 
     private void OnSourceInitialized(object? sender, EventArgs e)
@@ -143,6 +171,19 @@ public partial class MainWindow : Window
     }
 
     // Seeking: hold the position while the bar is pressed or dragged, send it once on release.
+    // Slider (IsMoveToPointEnabled) marks a click on the track as handled in its own class handler,
+    // which runs before XAML-attached handlers, so these must be registered with handledEventsToo.
+    private void Progress_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Slider slider && slider.Tag is null)
+        {
+            slider.Tag = "seek-hooks";
+            slider.AddHandler(PreviewMouseLeftButtonDownEvent, new MouseButtonEventHandler(Progress_PreviewMouseLeftButtonDown), handledEventsToo: true);
+            slider.AddHandler(PreviewMouseLeftButtonUpEvent, new MouseButtonEventHandler(Progress_PreviewMouseLeftButtonUp), handledEventsToo: true);
+            slider.AddHandler(LostMouseCaptureEvent, new MouseEventHandler(Progress_LostMouseCapture), handledEventsToo: true);
+        }
+    }
+
     private void Progress_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (sender is FrameworkElement { DataContext: SessionViewModel session })

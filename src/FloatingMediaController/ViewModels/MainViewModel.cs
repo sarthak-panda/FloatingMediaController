@@ -342,8 +342,8 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         vm.Monogram = Monogram(site);
         vm.CanPlayPause = true;
         vm.HasVolume = true;
-        vm.CanSkipPrevious = true;
-        vm.CanSkipNext = true;
+        vm.CanSkipPrevious = tab.CanPrevious;
+        vm.CanSkipNext = tab.CanNext;
         vm.UpdatePlayingFromSource(!tab.Paused);
         vm.UpdateVolumeFromSource(tab.Volume * 100);
         vm.UpdateMuteFromSource(tab.Muted);
