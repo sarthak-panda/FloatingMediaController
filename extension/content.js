@@ -3,8 +3,16 @@
 // service worker, and executes play/pause/volume/mute commands on it.
 (() => {
   "use strict";
-  if (window.__fmcBridgeInstalled) return;
-  window.__fmcBridgeInstalled = true;
+  // After the extension is reloaded or updated, the copy injected earlier is orphaned (it can no longer reach
+  // the service worker) but may share this isolated world. A plain "already installed" flag would then block
+  // the fresh copy forever, so every tab that was open before the reload would go silent. Take over instead.
+  if (typeof window.__fmcBridgeShutdown === "function") {
+    try {
+      window.__fmcBridgeShutdown();
+    } catch (_) {
+      /* orphaned copy */
+    }
+  }
 
   const MEDIA_EVENTS = ["play", "playing", "pause", "volumechange", "ended", "emptied", "loadedmetadata"];
   const tracked = new Set();
@@ -226,7 +234,11 @@
   // ---------------------------------------------------------------- wiring
 
   function shutdown() {
+    if (!alive) return;
     alive = false;
+    clearTimeout(reportTimer);
+    reportTimer = 0;
+    if (window.__fmcBridgeShutdown === shutdown) window.__fmcBridgeShutdown = undefined;
     MEDIA_EVENTS.forEach((type) => document.removeEventListener(type, onMediaEvent, true));
     try {
       chrome.runtime.onMessage.removeListener(onCommand);
@@ -235,11 +247,14 @@
     }
   }
 
+  window.__fmcBridgeShutdown = shutdown;
+
   // Media events don't bubble, but they do pass through the capture phase on document.
   MEDIA_EVENTS.forEach((type) => document.addEventListener(type, onMediaEvent, true));
   chrome.runtime.onMessage.addListener(onCommand);
 
   window.addEventListener("pagehide", () => {
+    if (!alive) return;
     if (lastReport && lastReport !== JSON.stringify({ hasMedia: false })) {
       try {
         chrome.runtime.sendMessage({ type: "fmc:state", state: { hasMedia: false } }).catch(() => {});
