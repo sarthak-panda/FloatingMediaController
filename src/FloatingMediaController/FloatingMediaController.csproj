@@ -18,10 +18,10 @@
     <Product>Floating Media Controller</Product>
     <Description>Always-on-top floating widget for per-app and per-tab media control.</Description>
 
-    <!-- Footprint tuning: workstation non-concurrent GC, no ICU, English-only satellite resources. -->
+    <!-- Footprint tuning: workstation non-concurrent GC, English-only satellite resources.
+         (InvariantGlobalization is deliberately OFF: on .NET 8 it makes WPF throw CultureNotFoundException.) -->
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
-    <InvariantGlobalization>true</InvariantGlobalization>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <TieredPGO>true</TieredPGO>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>

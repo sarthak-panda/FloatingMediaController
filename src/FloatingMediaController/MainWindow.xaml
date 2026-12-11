@@ -186,7 +186,7 @@
                     <Setter Property="Opacity" Value="1" />
                     <Style.Triggers>
                         <DataTrigger Binding="{Binding HasSessions}" Value="False">
-                            <Setter Property="Opacity" Value="0.72" />
+                            <Setter Property="Opacity" Value="0.9" />
                         </DataTrigger>
                     </Style.Triggers>
                 </Style>

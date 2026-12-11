@@ -150,7 +150,7 @@ The tag (without the `v`) becomes the assembly version. Dependabot keeps actions
 ## Performance notes
 
 - No timers or polling: GSMTC WinRT events, Core Audio callbacks and WebSocket pushes drive every update. The Core Audio thread blocks on an empty queue when idle; the extension's only periodic traffic is a 20-second keep-alive.
-- Footprint tuning: workstation non-concurrent GC, invariant globalization (no ICU), English-only resources, and a one-off working-set trim five seconds after start-up.
+- Footprint tuning: workstation non-concurrent GC, English-only resources, and a one-off working-set trim five seconds after start-up.
 - Targets are < 0.5% idle CPU and < 45 MB RAM. WPF's baseline is the biggest fixed cost, so check numbers on your own machine in Task Manager (working set after start-up settles) — they vary with GPU driver, DPI and how many rows are visible.
 
 ## Known limitations
