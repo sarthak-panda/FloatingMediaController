@@ -1,10 +1,21 @@
 version: 2
 updates:
+  # One grouped PR per ecosystem per month instead of one PR per package.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
   - package-ecosystem: nuget
     directory: /
     schedule:
       interval: monthly
+    groups:
+      nuget:
+        patterns: ["*"]
+    ignore:
+      # xunit.runner.visualstudio 3+ requires migrating to xunit v3.
+      - dependency-name: xunit.runner.visualstudio
+        update-types: ["version-update:semver-major"]

@@ -6,6 +6,11 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish as a GitHub Release (e.g. 1.0.0)"
+        required: true
+        default: "1.0.0"
 
 permissions:
   contents: read
@@ -52,6 +57,8 @@ jobs:
   build:
     name: Windows app (build, test, publish)
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.value }}
     steps:
       - uses: actions/checkout@v7
 
@@ -65,6 +72,7 @@ jobs:
         run: |
           $v = '1.0.0'
           if ($env:GITHUB_REF -like 'refs/tags/v*') { $v = $env:GITHUB_REF_NAME.TrimStart('v') }
+          elseif ('${{ github.event_name }}' -eq 'workflow_dispatch') { $v = '${{ inputs.version }}'.Trim().TrimStart('v') }
           "value=$v" >> $env:GITHUB_OUTPUT
           "Version: $v"
 
@@ -111,7 +119,8 @@ jobs:
 
   release:
     name: GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Runs for a pushed v* tag, or when started by hand with "Run workflow" (creates the tag itself).
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: [build, extension]
     runs-on: ubuntu-latest
     permissions:
@@ -125,5 +134,8 @@ jobs:
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ needs.build.outputs.version }}
+          name: Floating Media Controller v${{ needs.build.outputs.version }}
+          target_commitish: ${{ github.sha }}
           files: artifacts/*.zip
           generate_release_notes: true
