@@ -13,6 +13,8 @@
     <RootNamespace>FloatingMediaController</RootNamespace>
     <AssemblyName>FloatingMediaController</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Let the small framework-dependent build run on a newer Desktop Runtime (e.g. only .NET 9 installed). -->
+    <RollForward>Major</RollForward>
 
     <Version>1.0.0</Version>
     <Product>Floating Media Controller</Product>
