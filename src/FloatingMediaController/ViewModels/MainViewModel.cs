@@ -142,6 +142,28 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         }
     }
 
+    /// <summary>Raised when the backdrop setting changes: the window has to be recreated to apply it.</summary>
+    public event Action? BackdropChanged;
+
+    public bool AcrylicSupported => Backdrop.IsSupported;
+
+    public bool AcrylicBackdrop
+    {
+        get => _settings.Current.AcrylicBackdrop;
+        set
+        {
+            if (_settings.Current.AcrylicBackdrop == value)
+            {
+                return;
+            }
+
+            _settings.Current.AcrylicBackdrop = value;
+            _settings.Save();
+            OnPropertyChanged();
+            BackdropChanged?.Invoke();
+        }
+    }
+
     public bool StartWithWindows
     {
         get => _startWithWindows;
@@ -232,17 +254,47 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
 
     // ------------------------------------------------------------------ reconciliation
 
+    // Rebuilds touch every row, so under a flood of updates (many tabs, chatty pages) they are spaced out:
+    // immediate when idle, otherwise at most one per MinRebuildGap, leaving the UI thread time for input,
+    // rendering and accessibility clients.
+    private static readonly TimeSpan MinRebuildGap = TimeSpan.FromMilliseconds(100);
+    private DateTime _lastRebuild = DateTime.MinValue;
+    private DispatcherTimer? _rebuildTimer;
+
     private void QueueRebuild()
     {
         if (Interlocked.Exchange(ref _rebuildQueued, 1) == 0)
         {
-            _dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(Rebuild));
+            _dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(ScheduleRebuild));
         }
+    }
+
+    private void ScheduleRebuild()
+    {
+        var wait = _lastRebuild + MinRebuildGap - DateTime.UtcNow;
+        if (wait <= TimeSpan.Zero)
+        {
+            Rebuild();
+            return;
+        }
+
+        _rebuildTimer ??= new DispatcherTimer(DispatcherPriority.Background, _dispatcher);
+        _rebuildTimer.Tick -= OnRebuildTimer;
+        _rebuildTimer.Tick += OnRebuildTimer;
+        _rebuildTimer.Interval = wait;
+        _rebuildTimer.Start();
+    }
+
+    private void OnRebuildTimer(object? sender, EventArgs e)
+    {
+        _rebuildTimer!.Stop();
+        Rebuild();
     }
 
     private void Rebuild()
     {
         Volatile.Write(ref _rebuildQueued, 0);
+        _lastRebuild = DateTime.UtcNow;
         var media = _mediaSnapshot;
         var audio = _audioSnapshot;
         var bridge = _bridgeState;
@@ -297,13 +349,21 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
             ApplyAudioOnly(vm, group.Key, group.ToList());
         }
 
+        var removed = 0;
         for (var i = Sessions.Count - 1; i >= 0; i--)
         {
             if (!live.Contains(Sessions[i].Key))
             {
                 _byKey.Remove(Sessions[i].Key);
                 Sessions.RemoveAt(i);
+                removed++;
             }
+        }
+
+        if (removed >= 20)
+        {
+            // Many rows went away at once (a browser with lots of tabs closed): give the memory back.
+            _dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(MemoryTrimmer.Trim));
         }
 
         BridgeConnected = bridge.ConnectedBrowsers.Count > 0;
@@ -475,7 +535,7 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
                 _bridge.Send(session.ConnectionId, new { action = "togglePlay", tabId = session.TabId });
                 break;
             case SessionKind.AudioOnly:
-                AppCommandSender.Send(session.Pids, AppCommandSender.PlayPause);
+                PlayerCommander.Send(session.Pids, AppCommandSender.PlayPause);
                 break;
         }
 
@@ -522,7 +582,7 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
                 _bridge.Send(session.ConnectionId, new { action = next ? "next" : "previous", tabId = session.TabId });
                 break;
             case SessionKind.AudioOnly:
-                AppCommandSender.Send(session.Pids, next ? AppCommandSender.NextTrack : AppCommandSender.PreviousTrack);
+                PlayerCommander.Send(session.Pids, next ? AppCommandSender.NextTrack : AppCommandSender.PreviousTrack);
                 break;
         }
     }
@@ -551,7 +611,7 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
                 _bridge.Send(session.ConnectionId, new { action = "pause", tabId = session.TabId });
                 break;
             case SessionKind.AudioOnly:
-                AppCommandSender.Send(session.Pids, AppCommandSender.Pause);
+                PlayerCommander.Send(session.Pids, AppCommandSender.Pause);
                 break;
         }
 

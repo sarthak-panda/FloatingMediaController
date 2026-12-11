@@ -6,9 +6,12 @@
   // After the extension is reloaded or updated, the copy injected earlier is orphaned (it can no longer reach
   // the service worker) but may share this isolated world. A plain "already installed" flag would then block
   // the fresh copy forever, so every tab that was open before the reload would go silent. Take over instead.
+  // The old copy hands over the media it knew about: detached media (`new Audio()`) cannot be found again by
+  // scanning the page.
+  let inherited = [];
   if (typeof window.__fmcBridgeShutdown === "function") {
     try {
-      window.__fmcBridgeShutdown();
+      inherited = window.__fmcBridgeShutdown() || [];
     } catch (_) {
       /* orphaned copy */
     }
@@ -28,25 +31,113 @@
 
   // ---------------------------------------------------------------- discovery
 
+  // Events of media the document cannot see (detached, or inside a closed shadow root) are heard on the
+  // element or the root itself; these remember where listeners are already attached.
+  const listenedElements = new WeakSet();
+  const listenedRoots = new WeakSet();
+  const handledEvents = new WeakSet();
+  const detached = []; // detached elements kept alive while they may still be controlled (bounded)
+  const MAX_DETACHED = 16;
+
   function track(el) {
-    if (el instanceof HTMLMediaElement) tracked.add(el);
+    if (!(el instanceof HTMLMediaElement)) return;
+    tracked.add(el);
+    if (!el.isConnected && !detached.includes(el)) {
+      detached.push(el);
+      if (detached.length > MAX_DETACHED) {
+        const drop = detached.findIndex((d) => d.paused && d !== primary);
+        const [old] = detached.splice(drop >= 0 ? drop : 0, 1);
+        tracked.delete(old);
+      }
+    }
+    if (!el.isConnected || !(el.getRootNode() instanceof Document)) {
+      if (listenedElements.has(el)) return;
+      listenedElements.add(el);
+      MEDIA_EVENTS.forEach((type) => el.addEventListener(type, onMediaEvent));
+    }
+  }
+
+  /** Any element's shadow root, open or closed (extension-only APIs; null when it has none). */
+  function shadowOf(node) {
+    try {
+      if (typeof chrome !== "undefined" && chrome.dom && chrome.dom.openOrClosedShadowRoot) {
+        return chrome.dom.openOrClosedShadowRoot(node) || null;
+      }
+      if ("openOrClosedShadowRoot" in node) return node.openOrClosedShadowRoot || null; // Firefox
+    } catch (_) {
+      /* not an element */
+    }
+    return node.shadowRoot || null;
+  }
+
+  function listenOnRoot(root) {
+    if (listenedRoots.has(root)) return;
+    listenedRoots.add(root);
+    MEDIA_EVENTS.forEach((type) => root.addEventListener(type, onMediaEvent, true));
+  }
+
+  // Hosts of closed shadow roots, as announced by the page hook (weakly held: hosts come and go).
+  let closedHosts = [];
+
+  function scanShadow(shadow) {
+    listenOnRoot(shadow);
+    scan(shadow);
   }
 
   function scan(root) {
     try {
       root.querySelectorAll("video, audio").forEach(track);
-      // Open shadow roots (custom players).
+      // Shadow roots of custom players: media events stop at a shadow boundary, so listen there. In the
+      // document only open roots are visible directly; closed ones come from the page hook's list. Inside a
+      // shadow tree (small) every element is probed, which also finds closed roots nested in closed roots.
+      const inShadow = root !== document;
       root.querySelectorAll("*").forEach((node) => {
-        if (node.shadowRoot) scan(node.shadowRoot);
+        const shadow = inShadow ? shadowOf(node) : node.shadowRoot;
+        if (shadow) scanShadow(shadow);
       });
+      if (!inShadow) {
+        closedHosts = closedHosts.filter((ref) => {
+          const host = ref.deref();
+          if (!host) return false;
+          const shadow = shadowOf(host);
+          if (shadow) scanShadow(shadow);
+          return true;
+        });
+      }
     } catch (_) {
       /* ignore */
     }
   }
 
+  function onClosedRoot(event) {
+    const host = event.relatedTarget;
+    if (!host || closedHosts.length > 2000) return;
+    closedHosts.push(new WeakRef(host));
+    const shadow = shadowOf(host);
+    if (shadow) listenOnRoot(shadow); // its media may not exist yet; listening on the root is enough
+  }
+
+  /** The page hook announced media playing somewhere the document cannot see. */
+  function onAnnounce(event) {
+    if (event.type === "__fmc_media_detached") {
+      if (event.relatedTarget instanceof HTMLMediaElement) {
+        track(event.relatedTarget);
+        scheduleReport();
+      }
+      return;
+    }
+    const host = event.target;
+    const shadow = host && shadowOf(host);
+    if (shadow) {
+      listenOnRoot(shadow);
+      scan(shadow);
+      scheduleReport();
+    }
+  }
+
   /** Has this element actually been used as media (not a silent decorative loop)? */
   function isCandidate(el) {
-    if (!el.isConnected && el.paused) return false;
+    if (!el.isConnected && el.paused && !detached.includes(el)) return false;
     const hasPlayed = !el.paused || (el.played && el.played.length > 0);
     if (!hasPlayed) return false;
     if (el.muted && el.loop && !touched.has(el)) return false; // background hero videos
@@ -56,7 +147,12 @@
 
   function pickPrimary() {
     for (const el of tracked) {
-      if (!el.isConnected && el.paused) tracked.delete(el);
+      // Detached media stays controllable (the page may still hold it, e.g. `new Audio()`), until it ends.
+      if (!el.isConnected && el.paused && (!detached.includes(el) || el.ended)) {
+        tracked.delete(el);
+        const i = detached.indexOf(el);
+        if (i >= 0) detached.splice(i, 1);
+      }
     }
     const candidates = [...tracked].filter(isCandidate);
     const playing = candidates.filter((el) => !el.paused);
@@ -80,13 +176,13 @@
     } catch (_) {
       /* ignore */
     }
-    const gain = gains.get(el);
+    const level = levelOf(el);
     const duration = Number.isFinite(el.duration) && el.duration > 0 ? Math.round(el.duration * 10) / 10 : null;
     return {
       hasMedia: true,
       paused: el.paused,
-      volume: Math.round((gain ? gain.gain.value : el.volume) * 1000) / 1000,
-      muted: el.muted,
+      volume: Math.round(level.volume * 1000) / 1000,
+      muted: level.muted,
       mediaTitle,
       artist,
       // The widget extrapolates the position while playing, so it is only re-sent on media events.
@@ -121,6 +217,9 @@
   }
 
   function onMediaEvent(event) {
+    // Connected media can be heard both on the document and on its own listeners: handle each event once.
+    if (handledEvents.has(event)) return;
+    handledEvents.add(event);
     const el = event.target;
     if (!(el instanceof HTMLMediaElement)) return;
     track(el);
@@ -131,6 +230,8 @@
       setTimeout(() => report(false), 1500);
       setTimeout(() => report(false), 4000);
     }
+    // Our own writes match the held level, so any mismatch is the page.
+    if (event.type === "volumechange" && reassertHold(el)) return;
     if (event.type === "volumechange") onVolumeChange(el);
     scheduleReport();
   }
@@ -166,8 +267,9 @@
   function applyWanted(el) {
     if (!wanted || !alive) return;
     lastOwnWrite = Date.now();
-    if (typeof wanted.volume === "number" && Math.abs(currentLevel(el) - wanted.volume) > 0.01) setVolume(el, wanted.volume);
-    if (typeof wanted.muted === "boolean" && el.muted !== wanted.muted) el.muted = wanted.muted;
+    const level = levelOf(el);
+    if (typeof wanted.volume === "number" && Math.abs(level.volume - wanted.volume) > 0.01) setVolume(el, wanted.volume);
+    if (typeof wanted.muted === "boolean" && level.muted !== wanted.muted) setMuted(el, wanted.muted);
   }
 
   function enforceWanted(el) {
@@ -184,13 +286,46 @@
     if (Date.now() < (enforceUntil.get(el) || 0)) {
       setTimeout(() => applyWanted(el), 0); // the player resetting its level for the new track
     } else if (!gains.has(el)) {
-      saveWanted({ volume: el.volume, muted: el.muted }); // the user changed it on the page itself
+      // The user changed it on the page itself. Read it after the page hook has published the player's level.
+      setTimeout(() => {
+        const level = levelOf(el);
+        saveWanted({ volume: level.volume, muted: level.muted });
+      }, 0);
     }
   }
 
-  function currentLevel(el) {
+  // ---------------------------------------------------------------- site adapters (see page-hook.js)
+
+  /** The page hook's adapter state for this frame ({ name, volume, muted }), or null. */
+  function adapterState() {
+    try {
+      const raw = document.documentElement && document.documentElement.getAttribute("data-fmc-adapter");
+      return raw ? JSON.parse(raw) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function toPage(cmd) {
+    document.dispatchEvent(new CustomEvent("__fmc_page_cmd", { detail: JSON.stringify(cmd) }));
+  }
+
+  /** The level the user sees: the site player's own (YouTube) or the element's / gain's. */
+  function levelOf(el) {
+    const site = el.isConnected ? adapterState() : null;
+    if (site) return { volume: site.volume, muted: site.muted };
     const gain = gains.get(el);
-    return gain ? gain.gain.value : el.volume;
+    return { volume: gain ? gain.gain.value : el.volume, muted: el.muted };
+  }
+
+  function setMuted(el, muted) {
+    touched.add(el);
+    lastOwnWrite = Date.now();
+    if (el.isConnected && adapterState()) {
+      toPage({ cmd: "setMute", muted });
+      return;
+    }
+    el.muted = muted;
   }
 
   // ---------------------------------------------------------------- commands
@@ -254,6 +389,11 @@
     if (!Number.isFinite(level)) return;
     touched.add(el);
     lastOwnWrite = Date.now();
+    if (el.isConnected && adapterState()) {
+      toPage({ cmd: "setVolume", volume: level }); // the site's player keeps, saves and shows it
+      scheduleReport();
+      return;
+    }
     const gain = gains.get(el);
     if (gain) {
       gain.gain.value = level;
@@ -262,8 +402,44 @@
     }
     el.volume = level;
     setTimeout(() => {
-      if (Math.abs(el.volume - level) > 0.02) attachGain(el, level);
+      if (Math.abs(el.volume - level) <= 0.02) return;
+      if (canUseWebAudio(el)) attachGain(el, level);
+      else hold(el, level); // cross-origin media: Web Audio would output silence, so hold .volume instead
     }, 250);
+  }
+
+  // ---------------------------------------------------------------- holding a level against page resets
+  // For media Web Audio cannot touch (cross-origin, no CORS), keep putting the chosen level back whenever the
+  // page overrides it. Rate-limited: a page that fights back persistently wins, so the two never loop.
+
+  const HOLD_MAX = 6; // re-applies allowed per window
+  const HOLD_WINDOW_MS = 3000;
+  const holds = new WeakMap(); // el -> { level, count, since }
+
+  function hold(el, level) {
+    holds.set(el, { level, count: 0, since: Date.now() });
+    lastOwnWrite = Date.now();
+    el.volume = level;
+  }
+
+  /** Returns true when a page change was undone. */
+  function reassertHold(el) {
+    const h = holds.get(el);
+    if (!h || Math.abs(el.volume - h.level) <= 0.02) return false;
+    const now = Date.now();
+    if (now - h.since > HOLD_WINDOW_MS) {
+      h.since = now;
+      h.count = 0;
+    }
+    if (++h.count > HOLD_MAX) {
+      holds.delete(el); // the page insists: stop and show its level
+      return false;
+    }
+    setTimeout(() => {
+      lastOwnWrite = Date.now();
+      el.volume = h.level;
+    }, 0);
+    return true;
   }
 
   // Site players that keep their own playlist: click their buttons so skip behaves like the page's own.
@@ -358,10 +534,8 @@
         break;
       case "setMute":
         if (el) {
-          touched.add(el);
           saveWanted({ muted: !!msg.muted });
-          lastOwnWrite = Date.now();
-          el.muted = !!msg.muted;
+          setMuted(el, !!msg.muted);
         }
         break;
       default:
@@ -373,23 +547,30 @@
   // ---------------------------------------------------------------- wiring
 
   function shutdown() {
-    if (!alive) return;
+    if (!alive) return [];
     alive = false;
     clearTimeout(reportTimer);
     reportTimer = 0;
     if (window.__fmcBridgeShutdown === shutdown) window.__fmcBridgeShutdown = undefined;
     MEDIA_EVENTS.forEach((type) => document.removeEventListener(type, onMediaEvent, true));
+    document.removeEventListener("__fmc_media", onAnnounce, true);
+    document.removeEventListener("__fmc_media_detached", onAnnounce, true);
+    document.removeEventListener("__fmc_closed_root", onClosedRoot, true);
     try {
       chrome.runtime.onMessage.removeListener(onCommand);
     } catch (_) {
       /* ignore */
     }
+    return [...tracked];
   }
 
   window.__fmcBridgeShutdown = shutdown;
 
   // Media events don't bubble, but they do pass through the capture phase on document.
   MEDIA_EVENTS.forEach((type) => document.addEventListener(type, onMediaEvent, true));
+  document.addEventListener("__fmc_media", onAnnounce, true);
+  document.addEventListener("__fmc_media_detached", onAnnounce, true);
+  document.addEventListener("__fmc_closed_root", onClosedRoot, true);
   chrome.runtime.onMessage.addListener(onCommand);
 
   window.addEventListener("pagehide", () => {
@@ -405,6 +586,8 @@
   });
 
   const initialScan = () => {
+    inherited.forEach(track);
+    inherited = [];
     scan(document);
     if (pickPrimary()) report(true);
   };

@@ -138,6 +138,9 @@ public class BrowserIdentityTests
         Assert.False(BrowserIdentity.IsCoveredByExtension("MSEdge", new[] { "Chrome" }));
         Assert.False(BrowserIdentity.IsCoveredByExtension("308046B0AF4A39CB", new[] { "Chrome", "Edge", "Brave" }));
         Assert.True(BrowserIdentity.IsCoveredByExtension("OperaSoftware.OperaGXWebBrowser.1752584845", new[] { "Opera" }));
+        Assert.True(BrowserIdentity.IsCoveredByExtension("308046B0AF4A39CB", new[] { "Firefox" }));
+        Assert.True(BrowserIdentity.IsCoveredByExtension("Mozilla.Firefox_n80bbvh6b1yt2!App", new[] { "Firefox" }));
+        Assert.False(BrowserIdentity.IsCoveredByExtension("Mozilla.Firefox_n80bbvh6b1yt2!App", new[] { "Chrome" }));
     }
 }
 

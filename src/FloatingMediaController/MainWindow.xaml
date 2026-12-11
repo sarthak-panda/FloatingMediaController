@@ -136,6 +136,8 @@
             <MenuItem Header="Collapse to pill" IsCheckable="True" IsChecked="{Binding IsCollapsed, Mode=TwoWay}" />
             <MenuItem Header="Minimize to taskbar" Click="MinimizeToTaskbar_Click" />
             <MenuItem Header="Start with Windows" IsCheckable="True" IsChecked="{Binding StartWithWindows, Mode=TwoWay}" />
+            <MenuItem Header="Acrylic glass (Windows 11)" IsCheckable="True" IsChecked="{Binding AcrylicBackdrop, Mode=TwoWay}"
+                      Visibility="{Binding AcrylicSupported, Converter={StaticResource BoolToVisibility}}" />
             <Separator />
             <MenuItem Header="Pause all" Command="{Binding PauseAllCommand}" />
             <MenuItem Header="Mute / unmute all" Command="{Binding MuteAllCommand}" />
@@ -145,18 +147,18 @@
     </Window.Resources>
 
     <!-- Outer margin leaves room for the drop shadow. -->
-    <Grid Margin="10" ContextMenu="{StaticResource WidgetMenu}">
+    <Grid x:Name="RootGrid" Margin="10" ContextMenu="{StaticResource WidgetMenu}">
 
         <!-- ===================== Full stacked panel ===================== -->
         <Grid Width="348" Visibility="{Binding ShowPanel, Converter={StaticResource BoolToVisibility}}">
             <!-- Shadow plate is a sibling so the effect does not rasterise the text. -->
-            <Border CornerRadius="12" Background="{StaticResource PanelBrush}">
+            <Border x:Name="PanelPlate" CornerRadius="12" Background="{StaticResource PanelBrush}">
                 <Border.Effect>
                     <DropShadowEffect BlurRadius="18" ShadowDepth="3" Direction="270" Opacity="0.45" Color="#000000" RenderingBias="Performance" />
                 </Border.Effect>
             </Border>
 
-            <Border CornerRadius="12" Background="Transparent" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="1"
+            <Border x:Name="PanelFrame" CornerRadius="12" Background="Transparent" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="1"
                     MouseLeftButtonDown="DragSurface_MouseLeftButtonDown">
                 <StackPanel>
                     <!-- Header / drag bar -->
@@ -216,13 +218,13 @@
                 </Style>
             </Grid.Style>
 
-            <Border CornerRadius="18" Background="{StaticResource PanelBrush}">
+            <Border x:Name="PillPlate" CornerRadius="18" Background="{StaticResource PanelBrush}">
                 <Border.Effect>
                     <DropShadowEffect BlurRadius="14" ShadowDepth="2" Direction="270" Opacity="0.4" Color="#000000" RenderingBias="Performance" />
                 </Border.Effect>
             </Border>
 
-            <Border CornerRadius="18" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="1" Background="Transparent"
+            <Border x:Name="PillFrame" CornerRadius="18" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="1" Background="Transparent"
                     Padding="12,4,4,4" MouseLeftButtonDown="DragSurface_MouseLeftButtonDown">
                 <StackPanel Orientation="Horizontal">
                     <TextBlock Text="&#xE8D6;" FontFamily="{StaticResource IconFont}" FontSize="13"

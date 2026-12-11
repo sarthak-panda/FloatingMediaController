@@ -16,11 +16,19 @@ public partial class MainWindow : Window
     private readonly SettingsService _settings;
     private IntPtr _hwnd;
 
+    private readonly bool _acrylic;
+
     public MainWindow(MainViewModel viewModel, SettingsService settings)
     {
         InitializeComponent();
         _viewModel = viewModel;
         _settings = settings;
+        _acrylic = settings.Current.AcrylicBackdrop && Backdrop.IsSupported;
+        if (_acrylic)
+        {
+            UseAcrylicLayout();
+        }
+
         DataContext = viewModel;
         SourceInitialized += OnSourceInitialized;
         StateChanged += OnStateChanged;
@@ -54,9 +62,47 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// Acrylic mode: an ordinary (non-layered) window, so DWM can blur what is behind it. DWM then also draws the
+    /// rounded corners, hairline border and shadow, so the WPF-drawn ones step aside.
+    /// </summary>
+    private void UseAcrylicLayout()
+    {
+        AllowsTransparency = false;
+        WindowStyle = WindowStyle.SingleBorderWindow;
+        System.Windows.Shell.WindowChrome.SetWindowChrome(this, new System.Windows.Shell.WindowChrome
+        {
+            CaptionHeight = 0,
+            GlassFrameThickness = new Thickness(-1),
+            ResizeBorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(0),
+            UseAeroCaptionButtons = false,
+        });
+
+        RootGrid.Margin = new Thickness(0);
+        var tint = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x55, 0x18, 0x18, 0x1B));
+        tint.Freeze();
+        foreach (var plate in new[] { PanelPlate, PillPlate })
+        {
+            plate.Effect = null;
+            plate.Background = tint;
+            plate.CornerRadius = new CornerRadius(0);
+        }
+
+        foreach (var frame in new[] { PanelFrame, PillFrame })
+        {
+            frame.BorderThickness = new Thickness(0);
+            frame.CornerRadius = new CornerRadius(0);
+        }
+    }
+
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
         _hwnd = new WindowInteropHelper(this).Handle;
+        if (_acrylic)
+        {
+            Backdrop.Apply(_hwnd);
+        }
 
         // True widget: no taskbar button, no Alt+Tab entry.
         var style = NativeMethods.GetExStyle(_hwnd);

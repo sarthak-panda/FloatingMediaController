@@ -2,55 +2,65 @@
 
 [![CI / CD](https://github.com/sarthak-panda/FloatingMediaController/actions/workflows/ci.yml/badge.svg)](https://github.com/sarthak-panda/FloatingMediaController/actions/workflows/ci.yml)
 
-A lightweight, always-on-top **floating desktop widget for Windows 10/11** that shows **every active media source at once** — each YouTube tab, VLC, Spotify, Media Player, MPC-HC… — as its own stacked row with **Play/Pause, a volume slider and mute**. No taskbar button, no tray icon, no Alt+Tab entry.
+A lightweight, always-on-top **floating desktop widget for Windows 10/11** that shows **every active media source at once**: each YouTube tab, VLC, Spotify, Media Player, MPC-HC and so on. Each one gets its own row with **previous / play-pause / next, a draggable progress bar, a volume slider and mute**. There's no taskbar button, no tray icon and no Alt+Tab entry.
 
 ```
-┌──────────────────────────────────────────────┐
-│ ♪ Now Playing (4) ●        ⏸  🔊  📌  ˄  ✕  │  ← drag bar: Pause All · Mute All · Pin · Collapse · Close
-├──────────────────────────────────────────────┤
-│ [▶] Lo-fi beats to study to             (⏸) │
-│     YouTube • Chrome                         │
-│     🔊 ━━━━━━━━━━━━━●───────────  62%         │
-│ [▶] Conference keynote                  (▶) │
-│     YouTube • Chrome                         │
-│     🔇 ━━━━━━●──────────────────  30%         │
-│ [S] Blinding Lights                     (⏸) │
-│     The Weeknd • Spotify                     │
-│ [V] VLC                                 (▶) │
-│     Idle • local player                      │
-└──────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────┐
+│ ♪ Now Playing (3) ●      ⚙  ⏸  🔊  📌  ˄  —  ✕  │  ← Settings · Pause all · Mute all · Pin · Pill · Minimize · Close
+├──────────────────────────────────────────────────┤
+│ [▶] Lo-fi beats to study to           ⏮ (⏸) ⏭  │
+│     YouTube • Edge                               │
+│     1:42 ━━━━━●─────────────────────── 3:00:00   │
+│     🔊 ━━━━━━━━━━━━━●───────────────  62%         │
+│ [S] Blinding Lights                   ⏮ (⏸) ⏭  │
+│     The Weeknd • Spotify                         │
+│     0:58 ━━━━━━━━━━━●──────────────────── 3:20   │
+│     🔊 ━━━━━━━━━━━━━━━━━━━━━━━━●─────  85%        │
+│ [V] VLC                               ⏮ (▶) ⏭  │
+│     Idle • local player                          │
+│     🔊 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━●  100%       │
+└──────────────────────────────────────────────────┘
 ```
 
 ## How it works
 
-| Source | Discovery | Play / Pause | Volume |
+| Source | Discovery | Play / Pause · Previous / Next · Seek | Volume |
 |---|---|---|---|
-| Apps with system media controls (Spotify, Media Player, VLC 4, Firefox, browsers without the extension) | `GlobalSystemMediaTransportControlsSessionManager` events (`SessionsChanged`, `PlaybackInfoChanged`, `MediaPropertiesChanged`) | `TryTogglePlayPauseAsync()` / `TryPauseAsync()` | Core Audio `ISimpleAudioVolume` of the matching WASAPI session (matched by process name / package family name ↔ `SourceAppUserModelId`) |
-| Individual browser tabs (Chrome / Edge / Brave with the companion extension) | Extension content script hooks `<video>`/`<audio>` events and reports over `ws://127.0.0.1:47321` | `{ "action": "togglePlay", "tabId": … }` → `el.play()` / `el.pause()` | `{ "action": "setVolume", "tabId": …, "volume": 0–1 }` → `el.volume`, falling back to a Web Audio `GainNode` if a site keeps overriding `.volume` |
-| Local players with no system media controls (VLC 3, MPC-HC/BE, classic WMP, PotPlayer, foobar2000, AIMP…) | WASAPI session of a known player process | `WM_APPCOMMAND` (`APPCOMMAND_MEDIA_PLAY_PAUSE`) to the player window | Core Audio `ISimpleAudioVolume` |
+| Apps with system media controls (Spotify, Media Player, VLC 4, Store apps, browsers without the extension) | `GlobalSystemMediaTransportControlsSessionManager` events (sessions, playback, media properties, timeline) | `TryTogglePlayPauseAsync` · `TrySkipPrevious/NextAsync` (greyed out when the app does not offer them) · `TryChangePlaybackPositionAsync` | The app's Core Audio session, matched by process name, package family name or install folder ↔ `SourceAppUserModelId` |
+| Individual browser tabs (Chrome, Edge, Brave, Opera, Vivaldi **and Firefox**, with the companion extension) | A content script follows `<video>`/`<audio>` events. A small page-world hook also reports media the page cannot see by itself: `new Audio()` that is never attached, and media inside **closed** shadow roots. Reports go over `ws://127.0.0.1:47321`. | `play()` / `pause()` · the site's own previous/next control (greyed out when the page has none, e.g. YouTube outside a playlist) · `currentTime` | YouTube is driven through its own player API, so its saved volume and UI stay in step. Other sites use `el.volume`, falling back to a Web Audio `GainNode` when allowed, or to holding the level against page resets for cross-origin media. The chosen level is re-applied to every new track. |
+| Local players with no system media controls (VLC 3, MPC-HC/BE, classic WMP, PotPlayer, foobar2000, AIMP…) | WASAPI session of a known player process | The player's own on-screen button through UI Automation, otherwise `WM_APPCOMMAND` to each of its windows | Core Audio session volume |
 
-Why the extension? Windows puts *all* tabs of a browser into one audio session (`chrome.exe`), so per-tab volume is impossible from the OS side. With the extension connected, the browser's single system-media row is replaced by one row per playing tab; without it (or in Firefox) the widget falls back to the system-media row and per-app volume.
+Why the extension? Windows puts *all* tabs of a browser into one audio session (`chrome.exe`), so the OS can't set volume per tab. With the extension connected, the browser's single system-media row is replaced by one row per playing tab. Without it, the widget falls back to that system-media row and per-app volume.
 
-Everything is event-driven — no polling loops. Volume is two-way synced with the Windows Volume Mixer (`IAudioSessionEvents.OnSimpleVolumeChanged`).
+Volume uses `ISimpleAudioVolume` and is two-way synced with the Windows Volume Mixer. Some Windows builds no longer hand that interface out (`E_NOINTERFACE`). On those, the widget scales the session's channel volumes through `IChannelAudioVolume`, keeping the balance, and emulates mute. The level you chose is re-applied when a player opens a fresh audio session for its next track.
+
+Everything is event-driven: there are no polling loops. The one exception is a 1-second timer that moves progress bars along, which runs only while something with a timeline is playing.
 
 ## Repository layout
 
 ```
 FloatingMediaController.sln
 src/FloatingMediaController/
-  App.xaml(.cs)                 start-up, single instance, crash logging
-  MainWindow.xaml(.cs)          borderless glass widget, drag, wheel-to-volume, position restore
-  Themes/Styles.xaml            Fluent dark styles (icon buttons, slider, tooltips)
-  ViewModels/MainViewModel.cs   merges the three sources into one stacked list, routes commands
-  ViewModels/SessionViewModel.cs  one row
-  Services/MediaSessionService.cs GSMTC multi-session watcher
+  App.xaml(.cs)                   start-up, single instance, crash logging, window swap on backdrop change
+  MainWindow.xaml(.cs)            borderless widget: drag, wheel-to-volume, seek, minimize, position restore
+  Themes/Styles.xaml              Fluent dark styles (buttons, sliders, scrollbar, menu, tooltips)
+  ViewModels/MainViewModel.cs     merges the three sources into one stacked list, routes commands
+  ViewModels/SessionViewModel.cs  one row (play state, skip, timeline, volume)
+  Services/MediaSessionService.cs GSMTC multi-session watcher (playback, skip, timeline, seek)
   Services/AudioMixerService.cs   Core Audio per-app volume (dedicated MTA COM thread)
   Services/BrowserBridgeServer.cs loopback WebSocket server for the extension
+  Services/PlayerCommander.cs     local players: UI Automation button, then WM_APPCOMMAND
   Services/Identity.cs            AUMID ↔ process matching, display names, site names
   Services/IconService.cs         exe / packaged-app / favicon icons
+  Infrastructure/Backdrop.cs      optional Windows 11 acrylic (DWM system backdrop)
   Interop/                        hand-written Core Audio COM + Win32 P/Invoke
-tests/FloatingMediaController.Tests/  xUnit tests (handshake, origin policy, app matching)
-extension/                        Manifest V3 companion extension (manifest.json, background.js, content.js)
+tests/FloatingMediaController.Tests/  xUnit: unit, bridge stress and UI Automation tests
+extension/                        companion extension (Manifest V3)
+  manifest.json                   Chromium browsers
+  manifest.firefox.json           Firefox (renamed to manifest.json when packaged)
+  background.js                   bridge connection, per-tab aggregation, command routing
+  content.js                      media discovery, reporting and commands (isolated world)
+  page-hook.js                    page-world hook: hidden media, site player adapters (YouTube)
 .github/workflows/ci.yml          CI/CD pipeline
 ```
 
@@ -58,7 +68,7 @@ extension/                        Manifest V3 companion extension (manifest.json
 
 - Windows 10 version 2004 (build 19041) or later, or Windows 11. x64 or ARM64.
 - To build: [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0).
-- To run the framework-dependent build: [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) (the `win-x64-standalone` download needs nothing).
+- To run the framework-dependent build: [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0). The `win-x64-standalone` download needs nothing.
 - No admin rights, ever. The app runs `asInvoker`, the bridge binds `127.0.0.1` with a raw socket (no http.sys URL ACL), and autostart uses `HKCU\…\Run`.
 
 ## Build and run
@@ -80,53 +90,115 @@ dotnet publish src/FloatingMediaController -c Release -r win-x64 --self-containe
 
 Visual Studio 2022 (17.8+): open `FloatingMediaController.sln` and press F5.
 
-## Sideload the browser extension
+## Install the browser extension
 
-1. Open the extensions page: `chrome://extensions` (Chrome), `edge://extensions` (Edge) or `brave://extensions` (Brave).
+### Chrome, Edge, Brave, Opera, Vivaldi
+
+1. Open the extensions page: `chrome://extensions`, `edge://extensions`, `brave://extensions`, `opera://extensions` or `vivaldi://extensions`.
 2. Turn on **Developer mode**.
-3. Click **Load unpacked** and select the `extension` folder (or unzip `FloatingMediaController-Extension-*.zip` from a CI run / release and select that folder).
-4. The toolbar icon shows a green **ON** badge while the desktop widget is running and connected. The extension retries automatically, so start order doesn't matter.
+3. Click **Load unpacked** and select the `extension` folder, or the unzipped `FloatingMediaController-Extension-<version>.zip` from a release.
+4. The toolbar icon shows a green **ON** badge while the widget is running and connected. The extension retries on its own, so start order doesn't matter.
 
-Already-open tabs are injected on install; otherwise reload a tab once.
+Tabs that were already open are injected on install. If one stays missing, reload it once. In Edge, check that the site is not on the **restricted sites** list under `edge://settings`, which blocks extensions on that site.
+
+### Firefox (128 or later)
+
+Use `FloatingMediaController-Extension-Firefox-<version>.zip` from a release. Locally, copy `extension/` and rename `manifest.firefox.json` to `manifest.json`.
+
+- **Try it now:** open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…** and pick the zip. Firefox removes temporary add-ons when it closes.
+- **Keep it installed:** release Firefox only keeps signed add-ons. Sign the zip as an *unlisted* add-on on [addons.mozilla.org](https://addons.mozilla.org/developers/), which is free and automated, then install the signed `.xpi`. Alternatively, use Firefox Developer Edition, Nightly or ESR with `xpinstall.signatures.required` set to `false` in `about:config`.
+
+With the Firefox extension connected, Firefox's single system-media row is replaced by per-tab rows, as in Chromium browsers.
 
 ## Using the widget
 
-- **Drag** from any empty area. The position is saved in physical pixels and restored on the same monitor; if that monitor is gone, the widget moves to the top-right of the primary screen.
+- **Drag** from any empty area. The position is saved in physical pixels and restored on the same monitor. If that monitor is gone, the widget moves to the top-right of the primary screen.
+- **Progress bar**: click anywhere on it or drag the thumb to seek. It is hidden for live streams.
+- **⏮ / ⏭** follow what the source really offers and are greyed out otherwise.
 - **Mouse wheel** anywhere over a row changes that row's volume in 5% steps.
-- **Header**: Pause All · Mute All · Pin (always on top) · Collapse to pill · Close. The dot next to the counter is green when a browser extension is connected (hover for details).
-- **Pill mode**: collapsed, or automatically when nothing is playing (translucent idle pill). Double-click or ▾ to expand.
-- **Right-click** anywhere for Always on top, Collapse, *Start with Windows*, Pause all, Mute all and Exit.
+- **Header**: Settings ⚙ · Pause all · Mute all · Pin (always on top) · Collapse to pill · Minimize to taskbar · Close. The dot next to the counter is green when a browser extension is connected; hover over it for details.
+- **Pill mode**: collapsed, or automatically when nothing is playing (a translucent idle pill). Double-click or ▾ to expand.
+- **Minimize to taskbar**: the widget gets a taskbar button only while minimized. Click it to bring the widget back.
+- **Settings ⚙ / right-click**:
+  - Always on top
+  - Collapse to pill
+  - Minimize to taskbar
+  - *Start with Windows*: the same entry Settings › Apps › Startup shows. Switching it off there is respected, and the entry follows the exe when a newer copy runs.
+  - *Acrylic glass* (Windows 11 22H2+)
+  - Pause all
+  - Mute all
+  - Exit
+
+### Acrylic glass
+
+The widget is normally a layered (`AllowsTransparency`) window with a translucent dark tint. **Acrylic glass** switches it, live, to an ordinary window with a real DWM acrylic backdrop: `DWMWA_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW`, with the frame extended over the client area. DWM then draws the blur, rounded corners, hairline border and shadow. Layered windows can't have a system backdrop, which is why this is a separate mode and not the default look. On Windows 10 the option is hidden.
 
 Settings and a small log live in `%LOCALAPPDATA%\FloatingMediaController\` (`settings.json`, `app.log`).
 
 ### Changing the bridge port
 
-Set `"BridgePort"` in `settings.json` and the `PORT` constant at the top of `extension/background.js` to the same value, then restart the widget and reload the extension.
+Set `"BridgePort"` in `settings.json` and the `PORT` constant at the top of `extension/background.js` to the same value. Then restart the widget and reload the extension.
 
 ## Bridge protocol
 
 Extension → widget (JSON text frames):
 
 ```jsonc
-{ "type": "hello", "browser": "Chrome", "version": "1.0.0" }
+{ "type": "hello", "browser": "Chrome", "version": "1.3.0" }
 { "type": "snapshot", "tabs": [ Tab, … ] }
 { "type": "tab", "tab": Tab }
 { "type": "tabRemoved", "tabId": 123 }
 { "type": "ping" }
-// Tab = { tabId, frameId, title, artist, url, favIconUrl, paused, volume (0–1), muted }
+// Tab = { tabId, frameId, title, artist, url, favIconUrl, paused, volume (0–1), muted,
+//         position (s), duration (s, null for live), canPrevious, canNext }
 ```
 
 Widget → extension:
 
 ```jsonc
 { "action": "togglePlay", "tabId": 123 }
-{ "action": "pause",      "tabId": 123 }
-{ "action": "setVolume",  "tabId": 123, "volume": 0.42 }
-{ "action": "setMute",    "tabId": 123, "muted": true }
+{ "action": "play" | "pause" | "next" | "previous", "tabId": 123 }
+{ "action": "seek",      "tabId": 123, "position": 61.5 }
+{ "action": "setVolume", "tabId": 123, "volume": 0.42 }
+{ "action": "setMute",   "tabId": 123, "muted": true }
 { "action": "requestSnapshot" }
 ```
 
-Security: the server listens on loopback only and rejects any WebSocket upgrade whose `Origin` is not a browser-extension origin (`chrome-extension://`, `moz-extension://`), so web pages cannot control your media.
+**Security:**
+- The server listens on loopback only and rejects any WebSocket upgrade whose `Origin` isn't a browser-extension origin (`chrome-extension://`, `moz-extension://`), so web pages can't control your media.
+- It accepts at most 64 connections and 1,000 tabs per connection, and messages up to 1 MiB. It queues at most 2,048 unsent commands per extension.
+- Malformed messages are ignored without dropping the connection.
+- The page hook only announces media elements and drives the site's own player. It reads no page data and sends nothing off the page.
+
+## Testing
+
+`dotnet test` runs:
+
+- **Unit tests**: handshake, origin policy, app matching (Opera GX, Firefox, Store apps by install folder), timeline and skip parsing, and the channel-volume fallback.
+- **Bridge stress tests** (`BridgeStressTests`), against a real server and real WebSocket clients:
+  - 20 clients push 100,000 tab updates. The state ends exactly at the latest values, coalesced into about 200 snapshots, and every tab disappears when its client drops.
+  - Garbage, plain HTTP, page origins, stalled handshakes, invalid or deeply nested JSON, wrong value types, binary frames and a 3 MiB message don't disturb other clients.
+  - 5,000 commands arrive in order. An extension that stops reading hits the queue bound instead of growing memory.
+  - The connection and tab limits hold.
+- **UI Automation tests** (`PlayerCommanderTests`): a stand-in player window gets its own button clicked, or `WM_APPCOMMAND` when it has none.
+
+The extension was also exercised in **headless Edge and Firefox** against a fake bridge, with these cases:
+- detached `new Audio()`
+- autoplay in a closed shadow root
+- `play()` in a closed root nested inside another closed root
+- a cross-origin page that resets its own volume
+
+Each case covered volume, pause, mute and resume. Other runs checked:
+- YouTube: player-API volume kept across Next, and Previous availability.
+- A stress page: 300 media elements, 40 short `new Audio()` blips, 20 iframes with audio and constant DOM churn, hit by 500 commands in 41 ms. It ended in exactly the last state sent.
+- The full scan for media takes about 2.6 ms on a 5,000-element YouTube page.
+
+**End to end**, three fake extensions connected to the running widget and flooded it with 150 tabs and about 2,400 tab updates a second, twice:
+- The message loop stayed responsive: typically under 30 ms, at worst 225 ms when 150 rows appeared at once.
+- The widget used about one core while flooded.
+- Memory went back to 60–75 MB once the tabs were gone, the same after the second flood as after the first.
+
+While an accessibility client (a screen reader, UI Automation) is reading the window, WPF builds accessibility objects for every new row, so the same flood can stall the UI for seconds. Realistic pages send a few updates per media event, not thousands a second.
 
 ## CI / CD
 
@@ -134,30 +206,33 @@ Security: the server listens on loopback only and rejects any WebSocket upgrade 
 
 | Job | Runner | What it does |
 |---|---|---|
-| **Browser extension** | ubuntu-latest | Validates the MV3 manifest and referenced files, syntax-checks the scripts, packages `FloatingMediaController-Extension-<ver>.zip` |
+| **Browser extension** | ubuntu-latest | Validates both manifests (files exist, page hook present, versions match), syntax-checks every script, packages `FloatingMediaController-Extension-<ver>.zip` and `…-Extension-Firefox-<ver>.zip` |
 | **Windows app** | windows-latest | Restores, builds Release, runs the xUnit tests, publishes single-file `win-x64`, `win-arm64` (framework-dependent) and `win-x64-standalone` (self-contained), zips them |
 | **GitHub Release** | ubuntu-latest | On a `v*` tag only: attaches all zips to a GitHub Release with generated notes |
 
 Download builds from the run's **Artifacts** section. To cut a release:
 
 ```bash
-git tag v1.0.0
-git push origin v1.0.0
+git tag v1.3.0
+git push origin v1.3.0
 ```
 
 The tag (without the `v`) becomes the assembly version. Dependabot keeps actions and NuGet packages up to date.
 
 ## Performance notes
 
-- No timers or polling: GSMTC WinRT events, Core Audio callbacks and WebSocket pushes drive every update. The Core Audio thread blocks on an empty queue when idle; the extension's only periodic traffic is a 20-second keep-alive.
-- Footprint tuning: workstation non-concurrent GC, English-only resources, and a one-off working-set trim five seconds after start-up.
-- Targets are < 0.5% idle CPU and < 45 MB RAM. WPF's baseline is the biggest fixed cost, so check numbers on your own machine in Task Manager (working set after start-up settles) — they vary with GPU driver, DPI and how many rows are visible.
+- **No polling.** GSMTC WinRT events, Core Audio callbacks and WebSocket pushes drive every update. The Core Audio thread blocks on an empty queue when idle. The extension's only periodic traffic is a 20-second keep-alive and a 30-second check for closed or sleeping tabs.
+- **Coalesced bridge state.** A burst of extension messages becomes at most one snapshot every 15 ms, built after the last of them, and snapshots are delivered in order.
+- **Footprint tuning:** workstation non-concurrent GC, English-only resources, and a one-off working-set trim five seconds after start-up.
+- **Targets:** under 0.5% idle CPU and under 45 MB RAM. WPF's baseline is the biggest fixed cost, so check the numbers on your own machine in Task Manager, once the working set has settled after start-up. They vary with GPU driver, DPI and how many rows are visible.
 
-## Known limitations
+## Remaining limitations
 
-- Per-tab control needs the extension in a Chromium browser. Firefox works through its system media row (one row, per-app volume).
-- Media created with `new Audio()` and never attached to the page, and media inside closed shadow roots, cannot be seen by the content script.
-- Some sites (YouTube included) keep their own volume state; the widget's slider sets the element volume, and the site may re-apply its own value when you interact with its player.
-- The Web Audio fallback is used only for same-origin, `blob:` or CORS-enabled media, so it never silences cross-origin audio.
-- Play/Pause for players without system media controls uses `WM_APPCOMMAND`; most players honour it, but not all.
-- `AllowsTransparency` windows cannot use the DWM Mica/Acrylic backdrop, so the glass look is a translucent `#CC18181B` tint.
+These are platform limits rather than gaps in the widget:
+
+- **Pure Web Audio playback has no media element.** Some games and DAWs play through `AudioBufferSourceNode` or `OscillatorNode` with no `<audio>`/`<video>` at all, so there is nothing per-tab to control. Such tabs fall back to the browser's own system-media row and per-app volume.
+- **Already-open tabs at install time.** In tabs open before the extension was installed or updated, closed shadow roots created earlier, and `new Audio()` started earlier, are found once they next play. Reload the tab to be sure.
+- **Firefox signing.** Release Firefox only keeps signed add-ons installed. See [Firefox](#firefox-128-or-later) for signing it for yourself.
+- **Pages that keep resetting volume.** For cross-origin media the widget re-applies your level whenever the page resets it, but only up to six times in three seconds. After that the page's level is shown, so the two never loop. Same-origin, `blob:` and CORS media use a Web Audio gain instead, which pages can't override. Cross-origin media can't use it, because browsers silence such audio when it's routed through Web Audio.
+- **Local players** are driven by their English button names (*Play*, *Pause*, *Next*, *Previous*, …) or by `WM_APPCOMMAND`. A player with neither, or with localized names, needs its own system media controls.
+- **Acrylic glass** needs Windows 11 22H2 (build 22621) or later. In acrylic mode, the collapsed pill uses DWM's rounded corners instead of a full capsule.

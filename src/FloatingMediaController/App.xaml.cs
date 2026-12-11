@@ -61,6 +61,7 @@ public partial class App : Application
             MainWindow = window;
             window.Show();
             Log.Info("Widget window shown");
+            _viewModel.BackdropChanged += RecreateWindow;
         }
         catch (Exception ex)
         {
@@ -167,6 +168,24 @@ public partial class App : Application
             Log.Error(ex, "Signalling the running instance failed");
             return false;
         }
+    }
+
+    /// <summary>
+    /// Window transparency (layered vs DWM backdrop) is fixed once a window exists, so a backdrop change swaps in
+    /// a fresh window. The new one becomes MainWindow first, so closing the old one does not end the app.
+    /// </summary>
+    private void RecreateWindow()
+    {
+        if (_viewModel is null || _settings is null || MainWindow is not { } old)
+        {
+            return;
+        }
+
+        var replacement = new MainWindow(_viewModel, _settings);
+        MainWindow = replacement;
+        old.Close(); // saves the position the new window restores
+        replacement.Show();
+        Log.Info($"Widget window recreated (acrylic={_settings.Current.AcrylicBackdrop})");
     }
 
     private void ListenForActivation()
