@@ -63,8 +63,8 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
             QueueRebuild();
         };
 
-        PauseAllCommand = new RelayCommand(PauseAll, _ => PlayingCount > 0);
-        MuteAllCommand = new RelayCommand(ToggleMuteAll, _ => Sessions.Any(s => s.HasVolume));
+        PauseAllCommand = new RelayCommand(_ => PauseAll(), _ => PlayingCount > 0);
+        MuteAllCommand = new RelayCommand(_ => ToggleMuteAll(), _ => Sessions.Any(s => s.HasVolume));
         TogglePinCommand = new RelayCommand(() => IsPinned = !IsPinned);
         ToggleCollapseCommand = new RelayCommand(() => IsCollapsed = !IsCollapsed);
         ToggleStartupCommand = new RelayCommand(() => StartWithWindows = !StartWithWindows);

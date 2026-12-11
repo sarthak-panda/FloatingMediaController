@@ -100,7 +100,7 @@ public sealed class BrowserBridgeServer : IDisposable
 
     private async Task HandleClientAsync(TcpClient client, CancellationToken ct)
     {
-        using var _ = client;
+        using var clientScope = client;
         client.NoDelay = true;
         var stream = client.GetStream();
         WebSocket socket;
