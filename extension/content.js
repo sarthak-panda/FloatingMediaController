@@ -23,6 +23,7 @@
   ];
   const tracked = new Set();
   const touched = new WeakSet(); // elements the user controlled through the widget
+  const started = new WeakSet(); // elements that have started playing (a play/playing event), even if paused at once
   const gains = new WeakMap(); // element -> GainNode (Web Audio fallback)
   let primary = null;
   let reportTimer = 0;
@@ -138,7 +139,9 @@
   /** Has this element actually been used as media (not a silent decorative loop)? */
   function isCandidate(el) {
     if (!el.isConnected && el.paused && !detached.includes(el)) return false;
-    const hasPlayed = !el.paused || (el.played && el.played.length > 0);
+    // An element paused right after it started (feed players autoplay and pause as you scroll) may not have
+    // played a single frame yet; it is still media the user can resume.
+    const hasPlayed = !el.paused || (el.played && el.played.length > 0) || started.has(el);
     if (!hasPlayed) return false;
     if (el.muted && el.loop && !touched.has(el)) return false; // background hero videos
     if (el.tagName === "VIDEO" && el.videoWidth > 0 && el.videoWidth < 32) return false; // pixel trackers
@@ -285,7 +288,10 @@
     const el = event.target;
     if (!(el instanceof HTMLMediaElement)) return;
     track(el);
-    if (event.type === "play" || event.type === "playing") primary = el;
+    if (event.type === "play" || event.type === "playing") {
+      primary = el;
+      started.add(el);
+    }
     if (event.type === "loadedmetadata" || event.type === "play" || event.type === "playing") {
       enforceWanted(el);
       // Site players update their previous/next buttons a moment after a new track starts.
@@ -622,10 +628,13 @@
         for (const m of tracked) if (!m.paused) m.pause();
         break;
       case "setVolume":
-        if (el && Number.isFinite(Number(msg.volume))) {
+        if (Number.isFinite(Number(msg.volume))) {
+          // Remembered even with no element right now: the next media on this page starts at this level.
           saveWanted({ volume: Math.min(1, Math.max(0, Number(msg.volume))) });
-          enforcedSrc.set(el, el.currentSrc || el.src || "");
-          setVolume(el, msg.volume);
+          if (el) {
+            enforcedSrc.set(el, el.currentSrc || el.src || "");
+            setVolume(el, msg.volume);
+          }
         }
         break;
       case "seek":
@@ -638,10 +647,8 @@
         skip(msg.cmd);
         break;
       case "setMute":
-        if (el) {
-          saveWanted({ muted: !!msg.muted });
-          setMuted(el, !!msg.muted);
-        }
+        saveWanted({ muted: !!msg.muted });
+        if (el) setMuted(el, !!msg.muted);
         break;
       case "restore":
         restore(el, msg);
