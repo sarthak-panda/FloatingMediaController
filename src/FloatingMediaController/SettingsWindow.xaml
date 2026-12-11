@@ -1,0 +1,134 @@
+<Window x:Class="FloatingMediaController.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Floating Media Controller settings"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        Topmost="True"
+        SizeToContent="Height"
+        Width="356"
+        WindowStartupLocation="Manual"
+        UseLayoutRounding="True"
+        FontFamily="{StaticResource UiFont}"
+        FontSize="12"
+        Foreground="{DynamicResource TextPrimaryBrush}"
+        TextOptions.TextFormattingMode="Display">
+
+    <Grid Margin="10">
+        <Border CornerRadius="12" Background="{DynamicResource MenuBrush}">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="18" ShadowDepth="3" Direction="270" Opacity="0.45" Color="#000000" RenderingBias="Performance" />
+            </Border.Effect>
+        </Border>
+
+        <Border CornerRadius="12" BorderBrush="{DynamicResource PanelBorderBrush}" BorderThickness="1" Padding="16,8,16,14"
+                Background="Transparent" MouseLeftButtonDown="Header_MouseLeftButtonDown">
+            <StackPanel>
+                <!-- Header -->
+                <DockPanel Margin="0,0,-8,4">
+                    <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Content="&#xE8BB;" FontSize="10" ToolTip="Close" Click="Close_Click" />
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="&#xE713;" FontFamily="{StaticResource IconFont}" FontSize="13" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="Settings" FontWeight="SemiBold" FontSize="13" Margin="8,0,0,0" VerticalAlignment="Center" />
+                    </StackPanel>
+                </DockPanel>
+                <Border Height="1" Background="{DynamicResource DividerBrush}" />
+
+                <!-- ===================== Appearance ===================== -->
+                <TextBlock Style="{StaticResource SectionHeader}" Text="APPEARANCE" />
+
+                <DockPanel Margin="0,2,0,6">
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding SelectedTheme.Name}" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                    <TextBlock Text="Colour theme" VerticalAlignment="Center" />
+                </DockPanel>
+                <ItemsControl x:Name="ThemeList" ItemsSource="{Binding Themes}" Margin="-2,0,0,6" AutomationProperties.Name="Colour themes">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <WrapPanel />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <RadioButton Style="{StaticResource ThemeSwatch}" GroupName="Theme" ToolTip="{Binding Name}"
+                                         AutomationProperties.Name="{Binding Name}" Checked="Theme_Checked" Loaded="Theme_Loaded" />
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <DockPanel Margin="0,4,0,2">
+                    <TextBlock DockPanel.Dock="Right" Width="38" TextAlignment="Right" Text="{Binding OpacityText}"
+                               Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                    <TextBlock Text="Opacity" Width="64" VerticalAlignment="Center" />
+                    <Slider Style="{StaticResource VolumeSlider}" Minimum="0.3" Maximum="1" SmallChange="0.05" LargeChange="0.1"
+                            Value="{Binding WidgetOpacity, Mode=TwoWay}" VerticalAlignment="Center" Margin="4,0,0,0"
+                            AutomationProperties.Name="Opacity" />
+                </DockPanel>
+
+                <CheckBox Style="{StaticResource ToggleSwitch}" IsChecked="{Binding ShowThumbnails, Mode=TwoWay}" Margin="0,8,0,0"
+                          AutomationProperties.Name="Show artwork">
+                    <TextBlock Text="Show artwork (album art, video thumbnails)" TextWrapping="Wrap" />
+                </CheckBox>
+                <TextBlock Style="{StaticResource HintText}" Margin="0,0,46,4"
+                           Text="Off: each row shows who is playing instead: the website's icon for a browser tab, the app's own icon otherwise." />
+
+                <CheckBox Style="{StaticResource ToggleSwitch}" IsChecked="{Binding AcrylicBackdrop, Mode=TwoWay}"
+                          Visibility="{Binding AcrylicSupported, Converter={StaticResource BoolToVisibility}}"
+                          Content="Acrylic glass background" AutomationProperties.Name="Acrylic glass background" />
+
+                <!-- ===================== Sources ===================== -->
+                <TextBlock Style="{StaticResource SectionHeader}" Text="SOURCES" />
+                <CheckBox Style="{StaticResource ToggleSwitch}" IsChecked="{Binding ShowOtherApps, Mode=TwoWay}"
+                          AutomationProperties.Name="Show other apps playing sound">
+                    <TextBlock Text="Show other apps while they play sound" TextWrapping="Wrap" />
+                </CheckBox>
+                <TextBlock Style="{StaticResource HintText}" Margin="0,0,46,0"
+                           Text="WSL and virtual machines, Teams, Zoom and Discord calls, games… Volume and mute only; calls are never paused or muted by Pause all / Mute all." />
+
+                <!-- ===================== Window ===================== -->
+                <TextBlock Style="{StaticResource SectionHeader}" Text="WINDOW" />
+                <CheckBox Style="{StaticResource ToggleSwitch}" IsChecked="{Binding IsPinned, Mode=TwoWay}" Content="Always on top"
+                          AutomationProperties.Name="Always on top" />
+                <CheckBox Style="{StaticResource ToggleSwitch}" IsChecked="{Binding StartWithWindows, Mode=TwoWay}" Content="Start with Windows"
+                          AutomationProperties.Name="Start with Windows" />
+                <CheckBox Style="{StaticResource ToggleSwitch}" IsChecked="{Binding CloseToTray, Mode=TwoWay}"
+                          AutomationProperties.Name="Close button hides to notification area">
+                    <TextBlock Text="Close button hides to the notification area" TextWrapping="Wrap" />
+                </CheckBox>
+
+                <!-- ===================== Global shortcut ===================== -->
+                <TextBlock Style="{StaticResource SectionHeader}" Text="GLOBAL SHORTCUT" />
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Button x:Name="ChangeButton" Style="{StaticResource TextButton}" Content="Change" Click="ChangeHotkey_Click"
+                                AutomationProperties.Name="Change shortcut" />
+                        <Button Style="{StaticResource TextButton}" Content="Clear" Click="ClearHotkey_Click" AutomationProperties.Name="Clear shortcut" />
+                    </StackPanel>
+                    <Border x:Name="HotkeyBox" CornerRadius="6" BorderThickness="1" BorderBrush="{DynamicResource PanelBorderBrush}" Padding="8,4"
+                            Background="{DynamicResource RowHoverBrush}">
+                        <TextBlock x:Name="HotkeyLabel" Text="{Binding HotkeyText}" FontWeight="SemiBold" AutomationProperties.Name="Current shortcut" />
+                    </Border>
+                </DockPanel>
+                <TextBlock x:Name="HotkeyStatusText" Text="{Binding HotkeyStatus}" Margin="0,5,0,0" TextWrapping="Wrap" FontSize="11"
+                           AutomationProperties.Name="Shortcut status">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding HotkeyFailed}" Value="True">
+                                    <Setter Property="Foreground" Value="#F87171" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <TextBlock Style="{StaticResource HintText}" Margin="0,4,0,0"
+                           Text="Widget on screen: minimise it to the taskbar. Minimised, hidden or in the notification area: bring it back. Collapsed to its pill: make it glow, so you can find it." />
+
+                <TextBlock Style="{StaticResource HintText}" Margin="0,14,0,0" FontStyle="Italic" Text="Changes are saved straight away." />
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

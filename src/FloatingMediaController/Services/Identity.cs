@@ -323,3 +323,126 @@ internal static class AppIdentity
         return (stem.Length > 0 ? char.ToUpperInvariant(stem[0]) + stem[1..] : "App", false);
     }
 }
+
+/// <summary>What kind of thing a row stands for; decides its controls and how Pause all / Mute all treat it.</summary>
+public enum SourceCategory
+{
+    /// <summary>Media with controls: system media sessions and browser tabs.</summary>
+    Media,
+
+    /// <summary>A known local player without system media controls (VLC 3, MPC-HC, classic WMP…).</summary>
+    Player,
+
+    /// <summary>Call or meeting audio (Teams, Zoom, Discord, Google Meet tabs…). Never paused or muted in bulk.</summary>
+    Call,
+
+    /// <summary>WSL (WSLg), Remote Desktop and virtual machines: the guest's sound arrives through one host process.</summary>
+    Virtual,
+
+    /// <summary>Any other app that is making sound (games, chat notifications, tools).</summary>
+    App,
+}
+
+/// <summary>Classifies apps that play audio without system media controls.</summary>
+internal static class AudioSourceCatalog
+{
+    private static readonly Dictionary<string, string> CallApps = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["ms-teams"] = "Microsoft Teams",
+        ["msteams"] = "Microsoft Teams",
+        ["teams"] = "Microsoft Teams (classic)",
+        ["zoom"] = "Zoom",
+        ["cpthost"] = "Zoom",
+        ["discord"] = "Discord",
+        ["slack"] = "Slack",
+        ["skype"] = "Skype",
+        ["lync"] = "Skype for Business",
+        ["webex"] = "Webex",
+        ["webexhost"] = "Webex",
+        ["ciscocollabhost"] = "Webex",
+        ["atmgr"] = "Webex",
+        ["whatsapp"] = "WhatsApp",
+        ["whatsapp.root"] = "WhatsApp",
+        ["signal"] = "Signal",
+        ["telegram"] = "Telegram",
+    };
+
+    private static readonly Dictionary<string, string> VirtualHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["msrdc"] = "Remote Desktop",
+        ["mstsc"] = "Remote Desktop",
+        ["vmconnect"] = "Hyper-V virtual machine",
+        ["virtualboxvm"] = "VirtualBox virtual machine",
+        ["vmware-vmx"] = "VMware virtual machine",
+        ["vmplayer"] = "VMware virtual machine",
+        ["qemu-system-x86_64"] = "QEMU virtual machine",
+        ["qemu-system-x86_64w"] = "QEMU virtual machine",
+        ["qemu-system-aarch64"] = "QEMU virtual machine",
+        ["qemu-system-i386"] = "QEMU virtual machine",
+        ["prl_client_app"] = "Parallels virtual machine",
+    };
+
+    /// <summary>Processes whose audio is never worth a row (this app, Windows' own audio plumbing).</summary>
+    private static readonly HashSet<string> Ignored = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "FloatingMediaController", "audiodg", "ShellExperienceHost", "StartMenuExperienceHost", "SearchHost",
+        "SystemSettings", "LockApp", "TextInputHost",
+    };
+
+    /// <summary>Browser processes: their sound is shown per tab (extension) or as their media session.</summary>
+    private static readonly HashSet<string> Browsers = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "chrome", "msedge", "brave", "opera", "vivaldi", "firefox", "librewolf", "waterfox", "arc", "chromium", "yandex",
+        "msedgewebview2",
+    };
+
+    public static bool IsIgnored(string processName) => Ignored.Contains(processName);
+
+    public static bool IsBrowser(string processName) => Browsers.Contains(processName);
+
+    public static (SourceCategory Category, string Name) Classify(string processName, string? exePath)
+    {
+        if (CallApps.TryGetValue(processName, out var call))
+        {
+            return (SourceCategory.Call, call);
+        }
+
+        if (VirtualHosts.TryGetValue(processName, out var host))
+        {
+            // WSLg plays Linux app sound through its own Remote Desktop client (msrdc) from the WSL package.
+            if (processName.Equals("msrdc", StringComparison.OrdinalIgnoreCase) && exePath is not null &&
+                (exePath.Contains("WindowsSubsystemForLinux", StringComparison.OrdinalIgnoreCase) ||
+                 exePath.Contains("\\wslg", StringComparison.OrdinalIgnoreCase) ||
+                 exePath.Contains("\\WSL\\", StringComparison.OrdinalIgnoreCase)))
+            {
+                return (SourceCategory.Virtual, "WSL (Linux apps)");
+            }
+
+            return (SourceCategory.Virtual, host);
+        }
+
+        return AppIdentity.KnownLocalPlayers.Contains(processName)
+            ? (SourceCategory.Player, AppIdentity.DisplayName(processName, exePath))
+            : (SourceCategory.App, AppIdentity.DisplayName(processName, exePath));
+    }
+
+    /// <summary>Meeting sites, recognised by host name, for browser tabs.</summary>
+    public static string? MeetingSite(string? url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            return null;
+        }
+
+        var host = uri.Host.ToLowerInvariant();
+        return host switch
+        {
+            "meet.google.com" => "Google Meet",
+            "teams.microsoft.com" or "teams.live.com" or "teams.cloud.microsoft" => "Microsoft Teams",
+            _ when host.EndsWith(".zoom.us", StringComparison.Ordinal) || host == "app.zoom.us" => "Zoom",
+            _ when host.EndsWith(".webex.com", StringComparison.Ordinal) => "Webex",
+            "discord.com" or "app.slack.com" or "web.whatsapp.com" or "meet.jit.si" or "whereby.com" => SiteNames.FromUrl(url),
+            _ => null,
+        };
+    }
+}

@@ -27,6 +27,13 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
     private readonly DispatcherTimer _progressTimer;
     private readonly HashSet<string> _unmatchedLogged = new(StringComparer.OrdinalIgnoreCase);
 
+    // Apps without media controls are listed only while they make sound: they appear after AppearAfter of
+    // continuous sound (so notification blips never show) and stay for Linger after it stops.
+    private static readonly TimeSpan AppearAfter = TimeSpan.FromSeconds(1.5);
+    private static readonly TimeSpan Linger = TimeSpan.FromSeconds(6);
+    private readonly Dictionary<string, (DateTime First, DateTime Last, bool Shown)> _activity = new(StringComparer.OrdinalIgnoreCase);
+    private readonly DispatcherTimer _activityTimer;
+
     private IReadOnlyList<MediaSessionSnapshot> _mediaSnapshot = Array.Empty<MediaSessionSnapshot>();
     private IReadOnlyList<AudioSessionSnapshot> _audioSnapshot = Array.Empty<AudioSessionSnapshot>();
     private BridgeState _bridgeState = BridgeState.Empty;
@@ -66,12 +73,17 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
             QueueRebuild();
         };
 
-        PauseAllCommand = new RelayCommand(_ => PauseAll(), _ => PlayingCount > 0);
-        MuteAllCommand = new RelayCommand(_ => ToggleMuteAll(), _ => Sessions.Any(s => s.HasVolume));
+        PauseAllCommand = new RelayCommand(_ => PauseAll(), _ => Sessions.Any(s => s.IsPlaying && s.IsBulkPausable));
+        MuteAllCommand = new RelayCommand(_ => ToggleMuteAll(), _ => Sessions.Any(s => s.HasVolume && !s.IsCall));
         TogglePinCommand = new RelayCommand(() => IsPinned = !IsPinned);
         ToggleCollapseCommand = new RelayCommand(() => IsCollapsed = !IsCollapsed);
         ToggleStartupCommand = new RelayCommand(() => StartWithWindows = !StartWithWindows);
-        CloseCommand = new RelayCommand(() => Application.Current.MainWindow?.Close());
+        CloseCommand = new RelayCommand(() => CloseRequested?.Invoke());
+        ExitCommand = new RelayCommand(() => ExitRequested?.Invoke());
+        MinimizeToTrayCommand = new RelayCommand(() => HideToTrayRequested?.Invoke());
+        OpenSettingsCommand = new RelayCommand(() => SettingsRequested?.Invoke());
+        _activityTimer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => QueueRebuild(), _dispatcher);
+        _activityTimer.Stop();
 
         // Moves progress bars along between source updates; idles when nothing is playing.
         _progressTimer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => TickProgress(), _dispatcher);
@@ -107,7 +119,226 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
 
     public ICommand ToggleStartupCommand { get; }
 
+    /// <summary>The header close button: exits, or hides to the notification area when CloseToTray is on.</summary>
     public ICommand CloseCommand { get; }
+
+    /// <summary>Exit from the menu: always quits.</summary>
+    public ICommand ExitCommand { get; }
+
+    public ICommand MinimizeToTrayCommand { get; }
+
+    public ICommand OpenSettingsCommand { get; }
+
+    public event Action? CloseRequested;
+
+    public event Action? ExitRequested;
+
+    public event Action? HideToTrayRequested;
+
+    public event Action? SettingsRequested;
+
+    // ------------------------------------------------------------------ appearance and behaviour settings
+
+    public IReadOnlyList<ThemeDefinition> Themes => ThemeService.All;
+
+    public ThemeDefinition SelectedTheme
+    {
+        get => ThemeService.Find(_settings.Current.Theme);
+        set
+        {
+            if (value is null || value.Name == _settings.Current.Theme)
+            {
+                return;
+            }
+
+            _settings.Current.Theme = value.Name;
+            _settings.Save();
+            ThemeService.Apply(value.Name);
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>Opacity of the widget, 30–100 %.</summary>
+    public double WidgetOpacity
+    {
+        get => _settings.Current.Opacity;
+        set
+        {
+            value = Math.Round(Math.Clamp(value, 0.3, 1), 2);
+            if (Math.Abs(value - _settings.Current.Opacity) < 0.001)
+            {
+                return;
+            }
+
+            _settings.Current.Opacity = value;
+            _settings.SaveSoon();
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(OpacityText));
+        }
+    }
+
+    public string OpacityText => $"{Math.Round(WidgetOpacity * 100)}%";
+
+    public bool ShowThumbnails
+    {
+        get => _settings.Current.ShowThumbnails;
+        set
+        {
+            if (_settings.Current.ShowThumbnails == value)
+            {
+                return;
+            }
+
+            _settings.Current.ShowThumbnails = value;
+            _settings.Save();
+            foreach (var session in Sessions)
+            {
+                session.ThumbnailsEnabled = value;
+            }
+
+            OnPropertyChanged();
+        }
+    }
+
+    public bool ShowOtherApps
+    {
+        get => _settings.Current.ShowOtherApps;
+        set
+        {
+            if (_settings.Current.ShowOtherApps == value)
+            {
+                return;
+            }
+
+            _settings.Current.ShowOtherApps = value;
+            _settings.Save();
+            OnPropertyChanged();
+            QueueRebuild();
+        }
+    }
+
+    public bool CloseToTray
+    {
+        get => _settings.Current.CloseToTray;
+        set
+        {
+            if (_settings.Current.CloseToTray == value)
+            {
+                return;
+            }
+
+            _settings.Current.CloseToTray = value;
+            _settings.Save();
+            OnPropertyChanged();
+        }
+    }
+
+    // ------------------------------------------------------------------ global hotkey
+
+    private ShellHost? _shell;
+    private string _hotkeyStatus = string.Empty;
+    private bool _hotkeyFailed;
+
+    /// <summary>Connects the hotkey owner and registers the saved shortcut.</summary>
+    public void AttachShell(ShellHost shell)
+    {
+        _shell = shell;
+        var saved = Hotkey.Parse(_settings.Current.Hotkey);
+        if (saved is null && !string.IsNullOrWhiteSpace(_settings.Current.Hotkey))
+        {
+            ReportHotkey($"\"{_settings.Current.Hotkey}\" in settings.json is not a valid shortcut.", failed: true);
+            return;
+        }
+
+        var error = shell.SetHotkey(saved);
+        ReportHotkey(error ?? (saved is null ? "No shortcut set." : $"Active everywhere: {saved}"), failed: error is not null);
+    }
+
+    public string HotkeyText => string.IsNullOrWhiteSpace(_settings.Current.Hotkey) ? "None" : _settings.Current.Hotkey;
+
+    public string HotkeyStatus
+    {
+        get => _hotkeyStatus;
+        private set => SetProperty(ref _hotkeyStatus, value);
+    }
+
+    public bool HotkeyFailed
+    {
+        get => _hotkeyFailed;
+        private set => SetProperty(ref _hotkeyFailed, value);
+    }
+
+    /// <summary>
+    /// Tries a new shortcut (null clears it). On success it is saved; on failure (invalid, or taken by another
+    /// app) the previous one stays active and the reason is shown.
+    /// </summary>
+    public bool TrySetHotkey(Hotkey? hotkey)
+    {
+        if (_shell is null)
+        {
+            return false;
+        }
+
+        var error = _shell.SetHotkey(hotkey);
+        if (error is not null)
+        {
+            ReportHotkey(error, failed: true);
+            return false;
+        }
+
+        _settings.Current.Hotkey = hotkey?.ToString() ?? string.Empty;
+        _settings.Save();
+        OnPropertyChanged(nameof(HotkeyText));
+        ReportHotkey(hotkey is null ? "No shortcut set." : $"Active everywhere: {hotkey}", failed: false);
+        return true;
+    }
+
+    private Hotkey? _beforeCapture;
+
+    /// <summary>Releases the current shortcut while a new one is recorded (or pressing it would fire it).</summary>
+    public void BeginHotkeyCapture()
+    {
+        _beforeCapture = _shell?.RegisteredHotkey;
+        _shell?.SetHotkey(null);
+        ReportHotkey("Recording… hold Ctrl, Alt or Win and press a key.", failed: false);
+    }
+
+    /// <summary>Ends recording: tries <paramref name="chosen"/>, or restores the previous shortcut.</summary>
+    public void EndHotkeyCapture(Hotkey? chosen, bool cancelled)
+    {
+        var previous = _beforeCapture;
+        _beforeCapture = null;
+        if (_shell is null)
+        {
+            return;
+        }
+
+        if (!cancelled && chosen is { } wanted)
+        {
+            var error = wanted.Validate() ?? _shell.SetHotkey(wanted);
+            if (error is null)
+            {
+                _settings.Current.Hotkey = wanted.ToString();
+                _settings.Save();
+                OnPropertyChanged(nameof(HotkeyText));
+                ReportHotkey($"Active everywhere: {wanted}", failed: false);
+                return;
+            }
+
+            _shell.SetHotkey(previous);
+            ReportHotkey(error + (previous is null ? string.Empty : $" Kept {previous}."), failed: true);
+            return;
+        }
+
+        var restoreError = _shell.SetHotkey(previous);
+        ReportHotkey(restoreError ?? (previous is null ? "No shortcut set." : $"Active everywhere: {previous}"), failed: restoreError is not null);
+    }
+
+    public void ReportHotkey(string status, bool failed)
+    {
+        HotkeyStatus = status;
+        HotkeyFailed = failed;
+    }
 
     public bool IsPinned
     {
@@ -306,6 +537,7 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
             var vm = GetOrCreate("tab:" + tab.Key, SessionKind.BrowserTab);
             live.Add(vm.Key);
             ApplyTab(vm, tab);
+            ApplyArtworkUrl(vm, tab.Artwork);
         }
 
         // 2) GSMTC sessions, except browsers already broken out per tab. A browser counts as covered only
@@ -318,12 +550,14 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         var claimed = new HashSet<uint>();
         foreach (var session in media)
         {
+            var matched = audio.Where(a => AppMatcher.Matches(session.AppId, a.ProcessName, a.PackageFamilyName, a.ExePath)).ToList();
             if (BrowserIdentity.IsCoveredByExtension(session.AppId, session.IsPlaying ? withPlayingTabs : withTabs))
             {
+                // Shown per tab instead; its process still belongs to a media source, not to "other apps".
+                claimed.UnionWith(matched.Select(a => a.ProcessId));
                 continue;
             }
 
-            var matched = audio.Where(a => AppMatcher.Matches(session.AppId, a.ProcessName, a.PackageFamilyName, a.ExePath)).ToList();
             if (matched.Count == 0 && audio.Count > 0 && _unmatchedLogged.Add(session.AppId))
             {
                 // Once per app: what we had to match against, so missing volume controls can be diagnosed.
@@ -340,16 +574,64 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
             ApplyMedia(vm, session, matched);
         }
 
-        // 3) Known local players with audio but no GSMTC (VLC 3, MPC-HC, classic WMP…).
-        var orphans = audio
-            .Where(a => !claimed.Contains(a.ProcessId) && AppIdentity.KnownLocalPlayers.Contains(a.ProcessName))
+        // 3) Audio without system media controls.
+        //    - Known local players (VLC 3, MPC-HC, classic WMP…): always listed, with play/pause via their buttons.
+        //    - Call apps, WSL / virtual machines and any other app: listed while they make sound (setting).
+        //    - Browsers: their sound is shown per tab or as their media session; only sound with neither
+        //      (Web Audio games, players without media controls) gets a whole-browser row.
+        var now = DateTime.UtcNow;
+        var playingTabBrowsers = new HashSet<string>(
+            bridge.Tabs.Where(t => !t.Paused).Select(t => BrowserIdentity.ProcessStem(t.Browser) ?? t.Browser), StringComparer.OrdinalIgnoreCase);
+        var seenActivity = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var groups = audio
+            .Where(a => !claimed.Contains(a.ProcessId) && a.ProcessId != Environment.ProcessId && !AudioSourceCatalog.IsIgnored(a.ProcessName))
             .GroupBy(a => a.ProcessName, StringComparer.OrdinalIgnoreCase);
-        foreach (var group in orphans)
+        foreach (var group in groups)
         {
-            var vm = GetOrCreate("audio:" + group.Key.ToLowerInvariant(), SessionKind.AudioOnly);
+            var sessions = group.ToList();
+            var exe = sessions.FirstOrDefault(a => a.ExePath is not null)?.ExePath;
+            var (category, name) = AudioSourceCatalog.Classify(group.Key, exe);
+            if (category == SourceCategory.Player)
+            {
+                var player = GetOrCreate("audio:" + group.Key.ToLowerInvariant(), SessionKind.AudioOnly);
+                live.Add(player.Key);
+                ApplyAudioOnly(player, group.Key, sessions);
+                continue;
+            }
+
+            if (!ShowOtherApps)
+            {
+                continue;
+            }
+
+            if (AudioSourceCatalog.IsBrowser(group.Key))
+            {
+                if (group.Key.Equals("msedgewebview2", StringComparison.OrdinalIgnoreCase) || playingTabBrowsers.Contains(group.Key))
+                {
+                    continue;
+                }
+
+                name = AppIdentity.DisplayName(group.Key, exe);
+            }
+
+            var key = "app:" + group.Key.ToLowerInvariant();
+            seenActivity.Add(key);
+            if (!IsAudible(key, sessions.Any(a => a.IsActive), now))
+            {
+                continue;
+            }
+
+            var vm = GetOrCreate(key, SessionKind.AudioOnly);
             live.Add(vm.Key);
-            ApplyAudioOnly(vm, group.Key, group.ToList());
+            ApplyOtherApp(vm, group.Key, name, category, sessions, AudioSourceCatalog.IsBrowser(group.Key));
         }
+
+        foreach (var stale in _activity.Keys.Where(k => !seenActivity.Contains(k)).ToList())
+        {
+            _activity.Remove(stale);
+        }
+
+        _activityTimer.IsEnabled = _activity.Count > 0;
 
         var removed = 0;
         for (var i = Sessions.Count - 1; i >= 0; i--)
@@ -383,7 +665,7 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
     {
         if (!_byKey.TryGetValue(key, out var vm))
         {
-            vm = new SessionViewModel(key, kind, this);
+            vm = new SessionViewModel(key, kind, this) { ThumbnailsEnabled = ShowThumbnails };
             _byKey[key] = vm;
             Sessions.Add(vm);
         }
@@ -394,9 +676,98 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
     private static List<string> BrowsersWith(IEnumerable<BrowserTabSnapshot> tabs) =>
         tabs.Select(t => t.Browser).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
+    /// <summary>
+    /// True while an app without media controls should be listed: after AppearAfter of continuous sound,
+    /// until Linger after it went quiet.
+    /// </summary>
+    private bool IsAudible(string key, bool active, DateTime now)
+    {
+        _activity.TryGetValue(key, out var a);
+        if (active)
+        {
+            if (a.First == default)
+            {
+                a.First = now;
+            }
+
+            a.Last = now;
+        }
+        else if (a.First == default)
+        {
+            return false;
+        }
+
+        if (!a.Shown && active && now - a.First >= AppearAfter)
+        {
+            a.Shown = true;
+        }
+
+        if (!active && (!a.Shown || now - a.Last >= Linger))
+        {
+            _activity.Remove(key);
+            return false;
+        }
+
+        _activity[key] = a;
+        return a.Shown;
+    }
+
+    private void ApplyOtherApp(SessionViewModel vm, string processName, string name, SourceCategory category,
+        List<AudioSessionSnapshot> sessions, bool isBrowser)
+    {
+        var exe = sessions.FirstOrDefault(a => a.ExePath is not null)?.ExePath;
+        var active = sessions.Any(a => a.IsActive);
+        vm.Category = category;
+        vm.Pids = sessions.Select(a => a.ProcessId).Distinct().ToArray();
+        vm.Title = name;
+        vm.Subtitle = category switch
+        {
+            SourceCategory.Call => active ? "Call audio • volume only" : "Call audio • quiet",
+            SourceCategory.Virtual => active ? "Sound from the guest • volume only" : "Guest is quiet",
+            _ when isBrowser => active ? "Audio without media controls (whole browser)" : "Quiet",
+            _ => active ? "Playing audio • no media controls" : "Quiet",
+        };
+        vm.Monogram = Monogram(name);
+        vm.CanPlayPause = false; // nothing safe to press: pausing a call or a VM is not ours to do
+        vm.CanSkipPrevious = false;
+        vm.CanSkipNext = false;
+        vm.UpdatePlayingFromSource(active);
+        vm.UpdateTimelineFromSource(null, null, default, false);
+        ApplyAudioLevels(vm, sessions);
+        EnsureAppIcon(vm, processName, exe);
+    }
+
+    /// <summary>Album art / video thumbnail from a URL (tabs), loaded once per track.</summary>
+    private static void ApplyArtworkUrl(SessionViewModel vm, string? url)
+    {
+        if (vm.ArtworkKey == url)
+        {
+            return;
+        }
+
+        vm.ArtworkKey = url;
+        vm.Artwork = IconService.FromUrl(url, 96);
+    }
+
+    /// <summary>Album art / video thumbnail from a media session (bytes), decoded once per track.</summary>
+    private static void ApplyArtworkBytes(SessionViewModel vm, byte[]? bytes)
+    {
+        var key = bytes is null ? null : "bytes:" + System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(bytes) + ":" + bytes.Length;
+        if (vm.ArtworkKey == key)
+        {
+            return;
+        }
+
+        vm.ArtworkKey = key;
+        vm.Artwork = IconService.FromBytes(bytes, 96);
+    }
+
     private static void ApplyTab(SessionViewModel vm, BrowserTabSnapshot tab)
     {
         var site = SiteNames.FromUrl(tab.Url);
+        var meeting = AudioSourceCatalog.MeetingSite(tab.Url);
+        var isCall = tab.IsCall || meeting is not null && tab.Timeline is null;
+        vm.Category = isCall ? SourceCategory.Call : SourceCategory.Media;
         vm.ConnectionId = tab.ConnectionId;
         vm.TabId = tab.TabId;
         vm.Title = string.IsNullOrWhiteSpace(tab.Title) ? site : tab.Title;
@@ -404,13 +775,15 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         {
             TabSleep.Asleep => $"{site} • {tab.Browser} • sleeping tab",
             TabSleep.Waking => $"{site} • {tab.Browser} • waking…",
+            _ when isCall => $"{meeting ?? site} • {tab.Browser} • call audio",
             _ => $"{site} • {tab.Browser}",
         };
         vm.Monogram = Monogram(site);
-        vm.CanPlayPause = true;
+        // A call's audio is never paused from here (it would silence the meeting); volume and mute still work.
+        vm.CanPlayPause = !isCall;
         vm.HasVolume = true;
-        vm.CanSkipPrevious = tab.CanPrevious;
-        vm.CanSkipNext = tab.CanNext;
+        vm.CanSkipPrevious = !isCall && tab.CanPrevious;
+        vm.CanSkipNext = !isCall && tab.CanNext;
         vm.UpdatePlayingFromSource(!tab.Paused);
         vm.UpdateVolumeFromSource(tab.Volume * 100);
         vm.UpdateMuteFromSource(tab.Muted);
@@ -441,7 +814,9 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         vm.UpdateTimelineFromSource(
             session.Timeline?.Position, session.Timeline?.Duration, session.Timeline?.UpdatedAt ?? default, session.Timeline?.CanSeek ?? false);
         ApplyAudioLevels(vm, matched);
-        EnsureAppIcon(vm, session.AppId, exe, session.Thumbnail);
+        vm.Category = SourceCategory.Media;
+        EnsureAppIcon(vm, session.AppId, exe);
+        ApplyArtworkBytes(vm, session.Thumbnail);
     }
 
     private void ApplyAudioOnly(SessionViewModel vm, string processName, List<AudioSessionSnapshot> sessions)
@@ -450,6 +825,7 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         var app = AppIdentity.DisplayName(processName, exe);
         var active = sessions.Any(a => a.IsActive);
 
+        vm.Category = SourceCategory.Player;
         vm.Pids = sessions.Select(a => a.ProcessId).Distinct().ToArray();
         vm.Title = app;
         vm.Subtitle = active ? "Playing audio • local player" : "Idle • local player";
@@ -459,7 +835,7 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         vm.CanSkipNext = true;
         vm.UpdatePlayingFromSource(active);
         ApplyAudioLevels(vm, sessions);
-        EnsureAppIcon(vm, processName, exe, null);
+        EnsureAppIcon(vm, processName, exe);
     }
 
     private static void ApplyAudioLevels(SessionViewModel vm, List<AudioSessionSnapshot> sessions)
@@ -475,7 +851,7 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         vm.UpdateMuteFromSource(sessions.All(a => a.IsMuted));
     }
 
-    private void EnsureAppIcon(SessionViewModel vm, string appId, string? exe, byte[]? thumbnail)
+    private void EnsureAppIcon(SessionViewModel vm, string appId, string? exe)
     {
         var iconKey = appId + "|" + exe;
         if (vm.IconKey == iconKey)
@@ -486,17 +862,17 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         vm.IconKey = iconKey;
         if (appId.Contains('!'))
         {
-            _ = LoadPackagedIconAsync(vm, appId, iconKey, thumbnail);
+            _ = LoadPackagedIconAsync(vm, appId, iconKey, exe);
             return;
         }
 
         exe ??= AppMatcher.Tokens(appId).Select(ProcessInfoQuery.FindExeByName).FirstOrDefault(p => p is not null);
-        vm.Icon = IconService.FromExe(exe) ?? IconService.FromBytes(thumbnail, 48);
+        vm.Icon = IconService.FromExe(exe);
     }
 
-    private static async Task LoadPackagedIconAsync(SessionViewModel vm, string appId, string iconKey, byte[]? thumbnail)
+    private static async Task LoadPackagedIconAsync(SessionViewModel vm, string appId, string iconKey, string? exe)
     {
-        var icon = await IconService.FromPackagedAppAsync(appId) ?? IconService.FromBytes(thumbnail, 48);
+        var icon = await IconService.FromPackagedAppAsync(appId) ?? IconService.FromExe(exe);
         if (vm.IconKey == iconKey)
         {
             vm.Icon = icon;
@@ -513,7 +889,7 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
     {
         SessionCount = Sessions.Count;
         PlayingCount = Sessions.Count(s => s.IsPlaying);
-        var withVolume = Sessions.Where(s => s.HasVolume).ToList();
+        var withVolume = Sessions.Where(s => s.HasVolume && !s.IsCall).ToList();
         AllMuted = withVolume.Count > 0 && withVolume.All(s => s.IsMuted);
         RaiseLayoutProperties();
         CommandManager.InvalidateRequerySuggested();
@@ -627,7 +1003,8 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
 
     private void PauseAll()
     {
-        foreach (var session in Sessions.Where(s => s.IsPlaying).ToList())
+        // Calls, VMs and apps without controls are left alone.
+        foreach (var session in Sessions.Where(s => s.IsPlaying && s.IsBulkPausable).ToList())
         {
             Pause(session);
         }
@@ -638,7 +1015,8 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
     private void ToggleMuteAll()
     {
         var target = !AllMuted;
-        foreach (var session in Sessions.Where(s => s.HasVolume).ToList())
+        // Never mutes a call in bulk: that would silently cut the meeting.
+        foreach (var session in Sessions.Where(s => s.HasVolume && !s.IsCall).ToList())
         {
             session.SetMuteByUser(target);
         }
@@ -649,6 +1027,7 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
     public void Dispose()
     {
         _progressTimer.Stop();
+        _activityTimer.Stop();
         _media.Dispose();
         _bridge.Dispose();
         _audio.Dispose();

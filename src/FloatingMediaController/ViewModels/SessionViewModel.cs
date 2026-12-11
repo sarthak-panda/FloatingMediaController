@@ -1,6 +1,7 @@
 using System.Windows.Input;
 using System.Windows.Media;
 using FloatingMediaController.Infrastructure;
+using FloatingMediaController.Services;
 
 namespace FloatingMediaController.ViewModels;
 
@@ -45,6 +46,9 @@ public sealed class SessionViewModel : ObservableObject
     private string _subtitle = string.Empty;
     private string _monogram = "?";
     private ImageSource? _icon;
+    private ImageSource? _artwork;
+    private bool _thumbnailsEnabled = true;
+    private SourceCategory _category = SourceCategory.Media;
     private bool _isPlaying;
     private bool _canPlayPause = true;
     private bool _hasVolume;
@@ -185,10 +189,78 @@ public sealed class SessionViewModel : ObservableObject
         set => SetProperty(ref _monogram, value);
     }
 
+    /// <summary>The source's identity: the site's favicon for a tab, the app's own icon otherwise.</summary>
     public ImageSource? Icon
     {
         get => _icon;
-        set => SetProperty(ref _icon, value);
+        set
+        {
+            if (SetProperty(ref _icon, value))
+            {
+                RaiseImageProperties();
+            }
+        }
+    }
+
+    /// <summary>Album art or video thumbnail of what is playing, when the source provides one.</summary>
+    public ImageSource? Artwork
+    {
+        get => _artwork;
+        set
+        {
+            if (SetProperty(ref _artwork, value))
+            {
+                RaiseImageProperties();
+            }
+        }
+    }
+
+    /// <summary>Which artwork is loaded, so it is fetched/decoded once per track.</summary>
+    public string? ArtworkKey { get; set; }
+
+    /// <summary>Thumbnails setting: artwork when available, otherwise (and when off) the identity icon.</summary>
+    public bool ThumbnailsEnabled
+    {
+        get => _thumbnailsEnabled;
+        set
+        {
+            if (SetProperty(ref _thumbnailsEnabled, value))
+            {
+                RaiseImageProperties();
+            }
+        }
+    }
+
+    public bool ShowArtwork => _thumbnailsEnabled && _artwork is not null;
+
+    /// <summary>The small identity icon shown in the row's image slot when no artwork is shown.</summary>
+    public ImageSource? DisplayIcon => ShowArtwork ? null : _icon;
+
+    /// <summary>With artwork shown, the identity icon stays visible as a small badge on its corner.</summary>
+    public ImageSource? BadgeIcon => ShowArtwork ? _icon : null;
+
+    public SourceCategory Category
+    {
+        get => _category;
+        set
+        {
+            if (SetProperty(ref _category, value))
+            {
+                OnPropertyChanged(nameof(IsCall));
+            }
+        }
+    }
+
+    public bool IsCall => _category == SourceCategory.Call;
+
+    /// <summary>Pause all only touches rows that can really be paused (not calls, VMs or arbitrary apps).</summary>
+    public bool IsBulkPausable => _canPlayPause && _category is SourceCategory.Media or SourceCategory.Player;
+
+    private void RaiseImageProperties()
+    {
+        OnPropertyChanged(nameof(ShowArtwork));
+        OnPropertyChanged(nameof(DisplayIcon));
+        OnPropertyChanged(nameof(BadgeIcon));
     }
 
     public bool IsPlaying

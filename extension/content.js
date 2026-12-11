@@ -163,6 +163,66 @@
 
   // ---------------------------------------------------------------- reporting
 
+  /** An image URL the widget can load itself (http/https, or a small inline raster image). */
+  function loadableImage(url) {
+    if (!url) return null;
+    try {
+      const abs = new URL(url, location.href);
+      if (abs.protocol === "https:" || abs.protocol === "http:") return abs.href.length <= 2048 ? abs.href : null;
+      if (abs.protocol === "data:" && /^data:image\/(png|jpe?g|webp|gif|bmp)/i.test(abs.href) && abs.href.length <= 400000) return abs.href;
+    } catch (_) {
+      /* ignore */
+    }
+    return null;
+  }
+
+  function youtubeVideoId() {
+    if (!/(^|\.)youtube(-nocookie)?\.com$/.test(location.hostname)) return null;
+    const v = new URLSearchParams(location.search).get("v");
+    if (v && /^[\w-]{6,20}$/.test(v)) return v;
+    const m = /^\/(shorts|embed|live)\/([\w-]{6,20})/.exec(location.pathname);
+    return m ? m[2] : null;
+  }
+
+  /**
+   * Album art / video thumbnail: the page's Media Session artwork (the largest it offers), else the video's
+   * poster, else, on YouTube, the video's own thumbnail.
+   */
+  function artworkOf(el) {
+    try {
+      const md = navigator.mediaSession && navigator.mediaSession.metadata;
+      const list = md && md.artwork ? Array.from(md.artwork) : [];
+      let best = null;
+      let bestSize = -1;
+      for (const art of list) {
+        const size = Math.max(0, ...String(art.sizes || "").split(/\s+/).map((s) => parseInt(s, 10) || 0));
+        const url = loadableImage(art.src);
+        if (url && size >= bestSize) {
+          best = url;
+          bestSize = size;
+        }
+      }
+      if (best) return best;
+    } catch (_) {
+      /* ignore */
+    }
+    if (el instanceof HTMLVideoElement && el.poster) {
+      const poster = loadableImage(el.poster);
+      if (poster) return poster;
+    }
+    const yt = youtubeVideoId();
+    return yt ? `https://i.ytimg.com/vi/${yt}/mqdefault.jpg` : null;
+  }
+
+  /** Call / meeting audio: a live WebRTC stream played through a media element (Google Meet, Teams on the web…). */
+  function isCallAudio(el) {
+    try {
+      return typeof MediaStream !== "undefined" && el.srcObject instanceof MediaStream;
+    } catch (_) {
+      return false;
+    }
+  }
+
   function stateOf(el) {
     if (!el) return { hasMedia: false };
     let mediaTitle = "";
@@ -190,6 +250,8 @@
       duration,
       canPrevious: !!findSkipButton("previous"),
       canNext: !!findSkipButton("next"),
+      artwork: artworkOf(el),
+      kind: isCallAudio(el) ? "call" : "media",
     };
   }
 

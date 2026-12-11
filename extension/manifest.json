@@ -2,13 +2,14 @@
   "manifest_version": 3,
   "name": "Floating Media Controller Bridge",
   "short_name": "FMC Bridge",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "description": "Per-tab play/pause, seek, skip and volume for the Floating Media Controller Windows widget. Talks only to ws://127.0.0.1.",
   "minimum_chrome_version": "116",
   "permissions": [
     "tabs",
     "scripting",
-    "alarms"
+    "alarms",
+    "favicon"
   ],
   "host_permissions": [
     "<all_urls>"

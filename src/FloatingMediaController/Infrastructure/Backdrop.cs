@@ -38,8 +38,7 @@ internal static class Backdrop
         var margins = new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
         var extended = DwmExtendFrameIntoClientArea(hwnd, ref margins);
 
-        var dark = 1;
-        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+        SetDarkMode(hwnd, !ThemeService.Current.IsLight);
         var corners = DWMWCP_ROUND;
         DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref corners, sizeof(int));
         var type = DWMSBT_TRANSIENTWINDOW;
@@ -47,6 +46,13 @@ internal static class Backdrop
 
         Log.Info($"Acrylic backdrop: extend=0x{extended:X8} backdrop=0x{backdrop:X8}");
         return extended >= 0 && backdrop >= 0;
+    }
+
+    /// <summary>Dark or light acrylic, to match the colour theme.</summary>
+    public static void SetDarkMode(IntPtr hwnd, bool dark)
+    {
+        var value = dark ? 1 : 0;
+        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref value, sizeof(int));
     }
 
     /// <summary>The backdrop type DWM reports for the window (3 = acrylic), or -1.</summary>

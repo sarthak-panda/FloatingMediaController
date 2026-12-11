@@ -15,6 +15,8 @@ public partial class App : Application
     private EventWaitHandle? _activateSignal;
     private EventWaitHandle? _activateAck;
     private RegisteredWaitHandle? _activateWait;
+    private ShellHost? _shell;
+    private SettingsWindow? _settingsWindow;
 
     private const string MutexName = @"Local\FloatingMediaController.SingleInstance";
     private const string ActivateName = @"Local\FloatingMediaController.Activate";
@@ -55,6 +57,7 @@ public partial class App : Application
         try
         {
             _settings = SettingsService.Load();
+            ThemeService.Apply(_settings.Current.Theme);
             _viewModel = new MainViewModel(_settings, Dispatcher);
 
             var window = new MainWindow(_viewModel, _settings);
@@ -62,6 +65,34 @@ public partial class App : Application
             window.Show();
             Log.Info("Widget window shown");
             _viewModel.BackdropChanged += RecreateWindow;
+            _viewModel.CloseRequested += () =>
+            {
+                if (_settings.Current.CloseToTray)
+                {
+                    HideToTray();
+                }
+                else
+                {
+                    ExitApp();
+                }
+            };
+            _viewModel.ExitRequested += ExitApp;
+            _viewModel.HideToTrayRequested += HideToTray;
+            _viewModel.SettingsRequested += ShowSettings;
+
+            // Global shortcut and the notification-area icon live on their own hidden window.
+            try
+            {
+                _shell = new ShellHost();
+                _shell.HotkeyPressed += OnHotkey;
+                _shell.TrayOpenRequested += RestoreWidget;
+                _shell.TrayExitRequested += ExitApp;
+                _viewModel.AttachShell(_shell);
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Global shortcut / tray host failed");
+            }
         }
         catch (Exception ex)
         {
@@ -188,6 +219,99 @@ public partial class App : Application
         Log.Info($"Widget window recreated (acrylic={_settings.Current.AcrylicBackdrop})");
     }
 
+    /// <summary>
+    /// The global shortcut, by window state:
+    /// on screen as the full panel -> minimise to the taskbar;
+    /// minimised to the taskbar, hidden to the notification area -> bring it back;
+    /// on screen but collapsed to its pill (the ˄ button, or idle) -> glow, without toggling anything.
+    /// </summary>
+    private void OnHotkey()
+    {
+        if (MainWindow is not MainWindow window || _viewModel is null)
+        {
+            return;
+        }
+
+        if (!window.IsVisible || window.IsMinimized)
+        {
+            Log.Info("Hotkey: restore");
+            RestoreWidget();
+        }
+        else if (_viewModel.ShowPill)
+        {
+            Log.Info("Hotkey: glow (collapsed)");
+            window.Glow();
+        }
+        else
+        {
+            Log.Info("Hotkey: minimize to taskbar");
+            window.MinimizeToTaskbar();
+        }
+    }
+
+    /// <summary>Shows the widget again from the taskbar, the notification area or a second launch.</summary>
+    private void RestoreWidget()
+    {
+        if (MainWindow is not MainWindow window)
+        {
+            return;
+        }
+
+        window.Restore();
+        _shell?.HideTrayIcon();
+    }
+
+    private void HideToTray()
+    {
+        if (MainWindow is not { } window)
+        {
+            return;
+        }
+
+        if (_shell is null)
+        {
+            // No notification area host: minimise to the taskbar instead of becoming unreachable.
+            (window as MainWindow)?.MinimizeToTaskbar();
+            return;
+        }
+
+        _settingsWindow?.Close();
+        _shell.ShowTrayIcon();
+        window.Hide();
+        Log.Info("Widget hidden to the notification area");
+    }
+
+    private void ExitApp()
+    {
+        _settingsWindow?.Close();
+        MainWindow?.Close(); // ShutdownMode=OnMainWindowClose
+    }
+
+    private void ShowSettings()
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_settingsWindow is { } open)
+        {
+            open.Activate();
+            return;
+        }
+
+        var settings = new SettingsWindow(_viewModel);
+        if (MainWindow is { } widget)
+        {
+            settings.PlaceNear(widget);
+        }
+
+        settings.Closed += (_, _) => _settingsWindow = null;
+        _settingsWindow = settings;
+        settings.Show();
+        settings.Activate();
+    }
+
     private void ListenForActivation()
     {
         _activateSignal = new EventWaitHandle(false, EventResetMode.AutoReset, ActivateName);
@@ -196,18 +320,12 @@ public partial class App : Application
         {
             Dispatcher.BeginInvoke(() =>
             {
-                if (MainWindow is not { } window)
+                if (MainWindow is null)
                 {
                     return;
                 }
 
-                window.Show();
-                if (window.WindowState == WindowState.Minimized)
-                {
-                    window.WindowState = WindowState.Normal;
-                }
-
-                window.Activate();
+                RestoreWidget();
                 _activateAck?.Set();
             });
         }, null, Timeout.Infinite, executeOnlyOnce: false);
@@ -252,6 +370,7 @@ public partial class App : Application
         _activateWait?.Unregister(null);
         _activateSignal?.Dispose();
         _activateAck?.Dispose();
+        _shell?.Dispose();
         _viewModel?.Dispose();
         _settings?.Save();
 

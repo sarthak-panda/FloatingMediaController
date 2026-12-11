@@ -154,6 +154,80 @@ function primaryFrame(entry) {
   return best;
 }
 
+// ------------------------------------------------------------------ site icons
+
+// Chromium browsers serve every site's favicon, as PNG, from the browser's own cache ("favicon" permission):
+// no network request, and it also works for sites whose icon is SVG or that have none in the tab strip.
+const FAVICON_API = ((chrome.runtime.getManifest().permissions || []).includes("favicon"));
+const favicons = new Map(); // origin -> data: URL | null | Promise
+
+function toBase64(buffer) {
+  let binary = "";
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
+/** Firefox: its tabs report SVG icons as such, which the widget cannot draw; rasterise them here (event page DOM). */
+async function rasterise(url) {
+  if (typeof document === "undefined" || typeof Image === "undefined") return null;
+  const img = new Image();
+  img.src = url;
+  await img.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 32;
+  canvas.getContext("2d").drawImage(img, 0, 0, 32, 32);
+  return canvas.toDataURL("image/png");
+}
+
+async function siteIcon(pageUrl, tabIconUrl) {
+  let origin;
+  try {
+    origin = new URL(pageUrl).origin;
+  } catch (_) {
+    return null;
+  }
+  if (favicons.has(origin)) return favicons.get(origin);
+  const job = (async () => {
+    try {
+      if (FAVICON_API) {
+        const url = new URL(chrome.runtime.getURL("/_favicon/"));
+        url.searchParams.set("pageUrl", pageUrl);
+        url.searchParams.set("size", "32");
+        const response = await fetch(url.toString());
+        if (response.ok) return "data:image/png;base64," + toBase64(await response.arrayBuffer());
+      }
+      if (tabIconUrl && (/^data:image\/svg/i.test(tabIconUrl) || /\.svg(\?|#|$)/i.test(tabIconUrl))) return await rasterise(tabIconUrl);
+    } catch (_) {
+      /* fall back to the tab's own icon URL */
+    }
+    return null;
+  })();
+  favicons.set(origin, job);
+  const icon = await job;
+  if (favicons.size > 300) favicons.clear();
+  favicons.set(origin, icon);
+  return icon;
+}
+
+function refreshSiteIcon(tabId, entry) {
+  let origin = "";
+  try {
+    origin = new URL(entry.url).origin;
+  } catch (_) {
+    return;
+  }
+  if (entry.iconOrigin === origin && entry.iconFor === entry.favIconUrl) return;
+  entry.iconOrigin = origin;
+  entry.iconFor = entry.favIconUrl;
+  siteIcon(entry.url, entry.favIconUrl).then((icon) => {
+    if (icon && tabs.get(tabId) === entry && entry.iconOrigin === origin) {
+      entry.siteIcon = icon;
+      sendTab(tabId);
+    }
+  });
+}
+
 function toWire(tabId, entry) {
   const primary = primaryFrame(entry);
   if (!primary) return null;
@@ -165,7 +239,7 @@ function toWire(tabId, entry) {
     title: s.mediaTitle || cleanTitle(entry.title),
     artist: s.artist || "",
     url: entry.url || "",
-    favIconUrl: entry.favIconUrl || null,
+    favIconUrl: entry.siteIcon || entry.favIconUrl || null,
     paused: asleep || !!s.paused,
     volume: typeof s.volume === "number" ? s.volume : 1,
     muted: !!s.muted,
@@ -175,6 +249,8 @@ function toWire(tabId, entry) {
     canNext: !!s.canNext,
     asleep: !!entry.asleep && !entry.waking,
     waking: !!entry.waking,
+    artwork: s.artwork || null,
+    kind: s.kind === "call" ? "call" : "media",
   };
 }
 
@@ -262,6 +338,7 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
   entry.favIconUrl = sender.tab.favIconUrl;
   entry.frames.set(frameId, { ...state, ts: Date.now() });
   sendTab(tabId);
+  refreshSiteIcon(tabId, entry);
   if (intent) {
     // Carry out what the user asked for while the tab was asleep, in the frame that has the media now.
     chrome.tabs.sendMessage(tabId, { type: "fmc:cmd", cmd: "restore", ...intent }, { frameId }).catch(() => {});

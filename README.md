@@ -2,7 +2,9 @@
 
 [![CI / CD](https://github.com/sarthak-panda/FloatingMediaController/actions/workflows/ci.yml/badge.svg)](https://github.com/sarthak-panda/FloatingMediaController/actions/workflows/ci.yml)
 
-A lightweight, always-on-top **floating desktop widget for Windows 10/11** that shows **every active media source at once**: each YouTube tab, VLC, Spotify, Media Player, MPC-HC and so on. Each one gets its own row with **previous / play-pause / next, a draggable progress bar, a volume slider and mute**. There's no taskbar button, no tray icon and no Alt+Tab entry.
+A lightweight, always-on-top **floating desktop widget for Windows 10/11** that shows **every active media source at once**: each YouTube tab, VLC, Spotify, Media Player, MPC-HC and so on. Each one gets its own row with **previous / play-pause / next, a draggable progress bar, a volume slider and mute**. Apps that make sound without media controls (WSL, virtual machines, Teams/Zoom/Discord calls, games) get a volume-and-mute row while they play. There's no taskbar button and no Alt+Tab entry unless you minimize it, and a notification-area icon only while it's hidden there.
+
+**Settings** (⚙): seven colour themes, opacity, album art on/off, acrylic glass, other apps on/off, always on top, start with Windows, close-to-tray, and a **global shortcut** (default **Ctrl+Alt+M**). All of them are saved immediately and survive restarts.
 
 ```
 ┌──────────────────────────────────────────────────┐
@@ -121,15 +123,50 @@ With the Firefox extension connected, Firefox's single system-media row is repla
 - **Header**: Settings ⚙ · Pause all · Mute all · Pin (always on top) · Collapse to pill · Minimize to taskbar · Close. The dot next to the counter is green when a browser extension is connected; hover over it for details.
 - **Pill mode**: collapsed, or automatically when nothing is playing (a translucent idle pill). Double-click or ▾ to expand.
 - **Minimize to taskbar**: the widget gets a taskbar button only while minimized. Click it to bring the widget back.
-- **Settings ⚙ / right-click**:
-  - Always on top
-  - Collapse to pill
-  - Minimize to taskbar
-  - *Start with Windows*: the same entry Settings › Apps › Startup shows. Switching it off there is respected, and the entry follows the exe when a newer copy runs.
-  - *Acrylic glass* (Windows 11 22H2+)
-  - Pause all
-  - Mute all
-  - Exit
+- **Right-click** anywhere for a quick menu: Settings…, Always on top, Collapse to pill, Minimize to taskbar, Hide to notification area, Show artwork, Start with Windows, Acrylic glass, Pause all, Mute all, Exit.
+
+### Settings
+
+⚙ opens the settings panel next to the widget. Every change applies live and is saved to `settings.json` straight away.
+
+| Setting | What it does |
+|---|---|
+| **Colour theme** | Midnight (default), Ocean, Forest, Sunset, Rose, Violet, Light. Applies to the widget, its menus, sliders, scrollbar and this panel. The Light theme also switches the window frame to light. |
+| **Opacity** | 30–100 % for the whole widget. |
+| **Show artwork** | On: album art / video thumbnail (Media Session artwork, the video poster, YouTube thumbnails, Windows media-session thumbnails). Off: the row shows **who is playing** instead: the website's own icon for a browser tab (Spotify in Chrome shows Spotify, not Chrome), the app's own icon otherwise. With artwork on, a small badge keeps the source's icon visible. |
+| **Acrylic glass** | See below. |
+| **Show other apps while they play sound** | Volume/mute rows for apps without media controls: WSL, virtual machines, call apps, games. |
+| **Always on top**, **Start with Windows** | *Start with Windows* is the same entry Settings › Apps › Startup shows. Switching it off there is respected, and the entry follows the exe when a newer copy runs. |
+| **Close button hides to the notification area** | ✕ hides the widget to a notification-area icon (click it, or *Show widget* in its menu, to bring it back) instead of exiting. |
+| **Global shortcut** | *Change*, then press the combination; *Clear* turns it off. |
+
+### Global shortcut
+
+Works from any app, by the widget's state:
+
+| Widget is… | Shortcut |
+|---|---|
+| on screen, expanded | minimizes it to the taskbar |
+| minimized, or hidden to the notification area | brings it back and focuses it |
+| on screen, collapsed to its pill | doesn't toggle anything: the widget **glows** in the theme's accent for a moment and comes to the front without taking focus, so you can find it |
+
+A combination must include Ctrl, Alt or Win (F13–F24 may stand alone). Combinations Windows reserves (Alt+Tab, Ctrl+Esc, Ctrl+Alt+Del, Win+L) are refused. If another app already owns the combination, the panel says so in red and keeps the previous shortcut. The widget can only answer while it is running: after **Exit** nothing listens, so use *Close button hides to the notification area* if you want ✕ to keep it reachable.
+
+### Other sources
+
+| Source | Shown as | Controls |
+|---|---|---|
+| Apps with Windows media controls (Spotify, Media Player, Musbox, iTunes, foobar2000…) | their media session: title, artist, artwork | everything they offer |
+| Local players without them (VLC, MPC-HC, Windows Media Player legacy, PotPlayer, AIMP, Winamp…) | *Playing audio • local player*, with the app's icon | play/pause, previous/next (their own buttons or `WM_APPCOMMAND`), volume, mute |
+| **WSL** (Linux apps through WSLg) | *WSL (Linux apps) • Sound from the guest* | volume and mute of everything the guest plays |
+| **Virtual machines** (Hyper-V, VirtualBox, VMware, QEMU, Parallels, Remote Desktop) | the hypervisor's name | volume and mute |
+| **Calls**: Teams, Zoom, Discord, Slack, Webex, Skype, WhatsApp, Signal, Telegram | *Call audio • volume only*, with a phone icon | volume and mute only |
+| **Calls in a browser**: Google Meet, Teams/Zoom/Webex on the web, any WebRTC call | the tab, *… • call audio* | volume and mute only |
+| Any other app making sound (games…) | *Playing audio • no media controls* | volume and mute |
+
+Apps without media controls appear after 1.5 s of continuous sound, so notification blips never show, and leave 6 s after they go quiet.
+
+**Calls are never interrupted.** They have no play button. **Pause all** and **Mute all** skip them, and the widget never touches the microphone, capture devices or system volume: the volume slider on a call row only changes that app's own playback level, as the Windows volume mixer does.
 
 ### Acrylic glass
 
@@ -146,14 +183,17 @@ Set `"BridgePort"` in `settings.json` and the `PORT` constant at the top of `ext
 Extension → widget (JSON text frames):
 
 ```jsonc
-{ "type": "hello", "browser": "Chrome", "version": "1.3.0" }
+{ "type": "hello", "browser": "Chrome", "version": "1.4.0" }
 { "type": "snapshot", "tabs": [ Tab, … ] }
 { "type": "tab", "tab": Tab }
 { "type": "tabRemoved", "tabId": 123 }
 { "type": "ping" }
 // Tab = { tabId, frameId, title, artist, url, favIconUrl, paused, volume (0–1), muted,
 //         position (s), duration (s, null for live), canPrevious, canNext,
-//         asleep (frozen/discarded, paused until woken), waking (being reloaded to run a command) }
+//         asleep (frozen/discarded, paused until woken), waking (being reloaded to run a command),
+//         artwork (http(s) or data: image URL, or null), kind ("media" | "call": WebRTC stream or meeting site) }
+// favIconUrl is the site's own icon as a PNG data: URL when the browser can provide one (Chromium "favicon"
+// permission), so sites with SVG icons or none in the tab strip still show their own icon.
 ```
 
 Widget → extension:
@@ -184,6 +224,15 @@ Widget → extension:
   - 5,000 commands arrive in order. An extension that stops reading hits the queue bound instead of growing memory.
   - The connection and tab limits hold.
 - **UI Automation tests** (`PlayerCommanderTests`): a stand-in player window gets its own button clicked, or `WM_APPCOMMAND` when it has none.
+- **Feature tests** (`FeatureTests`): shortcut parsing, validation and round-trips; source classification (call apps, WSL vs Remote Desktop `msrdc`, VMs, players); meeting-site detection; which artwork URLs are accepted (no `file:`, `javascript:`, `blob:` or SVG); that every theme defines every brush the XAML uses; settings defaults.
+
+**Live checks on the running widget** (driven from outside the app, with real key presses and UI Automation):
+- Global shortcut: 12/12 alternating presses minimized and restored correctly; 3/3 presses on the collapsed pill glowed and left it on screen; with ✕ set to hide to the notification area, the shortcut brought it back.
+- Conflict: with another process holding Ctrl+Alt+M first, registration failed with "already used" and the widget kept running.
+- Settings: theme, opacity, artwork and shortcut changed in `settings.json` were applied after a restart. A theme picked in the panel applied live to every element and was saved. 60 % opacity measured as 57 % brightness against black.
+- Sources: Media Player, legacy Windows Media Player, WSL (`paplay` through WSLg), a stand-in `Zoom.exe` and a generic app each got the expected row; *Pause all* left the call and the generic app alone.
+
+**Real sites** were tested in headless Edge, Chrome and Brave with the extension and a fake bridge: see [Compatibility](#compatibility).
 
 **Sleeping tabs** were tested in headless Edge driven over the DevTools protocol. Each case started with a playing tab, paused at about 4 s, then put it to sleep:
 - frozen (the `freeze` event fires, as with Edge sleeping tabs)
@@ -236,6 +285,35 @@ The tag (without the `v`) becomes the assembly version. Dependabot keeps actions
 - **Footprint tuning:** workstation non-concurrent GC, English-only resources, and a one-off working-set trim five seconds after start-up.
 - **Targets:** under 0.5% idle CPU and under 45 MB RAM. WPF's baseline is the biggest fixed cost, so check the numbers on your own machine in Task Manager, once the working set has settled after start-up. They vary with GPU driver, DPI and how many rows are visible.
 
+## Compatibility
+
+Tested on Windows 11 (December 2026) with extension 1.4.0. *Verified* means exercised end-to-end here, by automation or by hand; *expected* means it relies on the same mechanism as a verified case but couldn't be run here.
+
+| Browser | Status |
+|---|---|
+| Edge 158 | verified: real sites below, local test pages, sleeping tabs |
+| Chrome 158 | verified: real sites below (branded Chrome no longer accepts `--load-extension`; tests load it through DevTools) |
+| Brave 159 | verified: real sites below |
+| Firefox 128+ | verified: local test pages (play/pause/seek/volume/mute, detached and closed media). Site icons come from the tab (Firefox has no favicon API); SVG icons are rasterised. |
+| Opera / Opera GX, Vivaldi | expected (Chromium, same extension); Opera GX used daily during development |
+
+| Site | Status |
+|---|---|
+| YouTube | verified in Edge, Chrome, Brave: detection, pause, play, volume, mute, thumbnail, site icon |
+| YouTube Music | verified in Edge (incl. previous/next); headless Chrome/Brave runs didn't reach playback (consent page) |
+| Spotify (open.spotify.com player/embed) | verified in Edge, Chrome, Brave (embed preview; the full web player needs a login) |
+| Google Meet-style calls | verified with a WebRTC loopback call: shown as call audio, volume/mute only |
+| SoundCloud, JioSaavn, Gaana | expected: these sites block or sign-in-wall automated browsers, so playback couldn't be started by the tests |
+
+| Desktop source | Status |
+|---|---|
+| Media Player (Windows 11), Spotify app, Musbox | verified (Media Player here; the others share the same Windows media-session path) |
+| Windows Media Player (legacy) | verified: local player row, play/pause, app icon |
+| WSL (WSLg) | verified with `paplay` in a WSL distro: *WSL (Linux apps)* row, volume/mute |
+| Call apps | verified with a stand-in process named `Zoom.exe`: call row, no play button, untouched by Pause all |
+| Other apps | verified: volume/mute row named after the app |
+| VLC, Hyper-V, VirtualBox, VMware | expected: not installed on the test machine; detection is by process name |
+
 ## Remaining limitations
 
 These are platform limits rather than gaps in the widget:
@@ -247,3 +325,7 @@ These are platform limits rather than gaps in the widget:
 - **Pages that keep resetting volume.** For cross-origin media the widget re-applies your level whenever the page resets it, but only up to six times in three seconds. After that the page's level is shown, so the two never loop. Same-origin, `blob:` and CORS media use a Web Audio gain instead, which pages can't override. Cross-origin media can't use it, because browsers silence such audio when it's routed through Web Audio.
 - **Local players** are driven by their English button names (*Play*, *Pause*, *Next*, *Previous*, …) or by `WM_APPCOMMAND`. A player with neither, or with localized names, needs its own system media controls.
 - **Acrylic glass** needs Windows 11 22H2 (build 22621) or later. In acrylic mode, the collapsed pill uses DWM's rounded corners instead of a full capsule.
+- **Apps without media controls** (WSL, virtual machines, call apps, games) have nothing to pause or skip from outside, so they get volume and mute only. For WSL and VMs that is one level for everything the guest plays: Windows sees one stream from the WSLg client or the hypervisor, not the Linux/guest apps inside it. Media keys sent to a VM window are handled by the guest, not by the widget.
+- **Call detection** is by app (known call apps) and, in a browser, by a WebRTC stream played through a media element or a meeting site's address. A call app that isn't in the list shows as an ordinary app (still volume/mute only, since it has no media controls).
+- **Websites that block automated browsers** (JioSaavn, Gaana, SoundCloud's sign-in wall) couldn't be tested end-to-end here; they use ordinary `<audio>` elements and Media Session, which the extension handles generically. See [Compatibility](#compatibility).
+- **The global shortcut needs the widget running.** After *Exit* nothing can answer it.

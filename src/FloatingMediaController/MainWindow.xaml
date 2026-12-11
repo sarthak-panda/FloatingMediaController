@@ -16,7 +16,7 @@
         SnapsToDevicePixels="True"
         FontFamily="{StaticResource UiFont}"
         FontSize="12"
-        Foreground="{StaticResource TextPrimaryBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
         TextOptions.TextFormattingMode="Display">
 
     <Window.Resources>
@@ -24,7 +24,7 @@
         <!-- One compact row per active media source. -->
         <DataTemplate x:Key="SessionRowTemplate" DataType="{x:Type vm:SessionViewModel}">
             <Grid x:Name="RowRoot" Margin="6,1" Background="Transparent" PreviewMouseWheel="Row_PreviewMouseWheel">
-                <Border x:Name="HoverPlate" CornerRadius="8" Background="{StaticResource RowHoverBrush}" Opacity="0" />
+                <Border x:Name="HoverPlate" CornerRadius="8" Background="{DynamicResource RowHoverBrush}" Opacity="0" />
 
                 <Grid Margin="8,7,8,6">
                     <Grid.ColumnDefinitions>
@@ -38,15 +38,26 @@
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
-                    <!-- Source icon (monogram fallback underneath) -->
+                    <!-- Artwork (thumbnails on and available) with the source's icon as a badge; otherwise the
+                         source's own icon: the site's favicon for a tab, the app's icon for an app. Monogram underneath. -->
                     <Grid Grid.RowSpan="3" Width="30" Height="30" Margin="0,2,10,0" VerticalAlignment="Top">
-                        <Border CornerRadius="7" Background="#1FFFFFFF">
+                        <Border CornerRadius="7" Background="{DynamicResource HoverBrush}">
                             <TextBlock Text="{Binding Monogram}" FontWeight="SemiBold" FontSize="13"
-                                       Foreground="{StaticResource TextSecondaryBrush}"
+                                       Foreground="{DynamicResource TextSecondaryBrush}"
                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
-                        <Image Source="{Binding Icon}" Width="22" Height="22" Stretch="Uniform"
+                        <Image Source="{Binding DisplayIcon}" Width="22" Height="22" Stretch="Uniform"
                                RenderOptions.BitmapScalingMode="HighQuality" />
+                        <Border CornerRadius="7" Visibility="{Binding ShowArtwork, Converter={StaticResource BoolToVisibility}}">
+                            <Border.Background>
+                                <ImageBrush ImageSource="{Binding Artwork}" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality" />
+                            </Border.Background>
+                        </Border>
+                        <Border Width="15" Height="15" CornerRadius="4" Margin="0,0,-4,-4" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                Background="{DynamicResource MenuBrush}" BorderBrush="{DynamicResource PanelBorderBrush}" BorderThickness="1"
+                                Visibility="{Binding ShowArtwork, Converter={StaticResource BoolToVisibility}}">
+                            <Image Source="{Binding BadgeIcon}" Width="11" Height="11" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" />
+                        </Border>
                     </Grid>
 
                     <!-- Title + source label -->
@@ -54,7 +65,7 @@
                         <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
                                    ToolTip="{Binding Title}" ToolTipService.InitialShowDelay="600" />
                         <TextBlock Text="{Binding Subtitle}" FontSize="11" Margin="0,1,0,0"
-                                   Foreground="{StaticResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                   Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
 
                     <!-- Previous / Play-Pause / Next -->
@@ -72,9 +83,9 @@
                     <DockPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,5,0,0"
                                Visibility="{Binding HasTimeline, Converter={StaticResource BoolToVisibility}}">
                         <TextBlock DockPanel.Dock="Left" MinWidth="30" VerticalAlignment="Center" FontSize="10"
-                                   Foreground="{StaticResource TextSecondaryBrush}" Text="{Binding PositionText}" />
+                                   Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding PositionText}" />
                         <TextBlock DockPanel.Dock="Right" MinWidth="30" TextAlignment="Right" VerticalAlignment="Center" FontSize="10"
-                                   Foreground="{StaticResource TextSecondaryBrush}" Text="{Binding DurationText}" />
+                                   Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding DurationText}" />
                         <Slider Style="{StaticResource ProgressSlider}" Margin="4,0" VerticalAlignment="Center"
                                 IsEnabled="{Binding CanSeek}"
                                 Maximum="{Binding DurationSeconds}"
@@ -87,7 +98,7 @@
                         <Button DockPanel.Dock="Left" Style="{StaticResource IconButton}" Width="24" Height="22" FontSize="12"
                                 Command="{Binding ToggleMuteCommand}" Content="{Binding MuteGlyph}" ToolTip="Mute / unmute" />
                         <TextBlock DockPanel.Dock="Right" Width="36" TextAlignment="Right" VerticalAlignment="Center"
-                                   FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" Text="{Binding VolumeText}" />
+                                   FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding VolumeText}" />
                         <Slider x:Name="VolumeSlider" Margin="4,0,0,0" VerticalAlignment="Center"
                                 IsEnabled="{Binding HasVolume}"
                                 Value="{Binding Volume, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
@@ -128,13 +139,23 @@
                 <DataTrigger Binding="{Binding CanPlayPause}" Value="False">
                     <Setter TargetName="PlayButton" Property="IsEnabled" Value="False" />
                 </DataTrigger>
+                <!-- Call audio: a phone glyph instead of play/pause, which would cut the meeting. -->
+                <DataTrigger Binding="{Binding IsCall}" Value="True">
+                    <Setter TargetName="PlayButton" Property="Content" Value="&#xE717;" />
+                    <Setter TargetName="PlayButton" Property="ToolTip" Value="Call audio: volume and mute only" />
+                    <Setter TargetName="PlayButton" Property="ToolTipService.ShowOnDisabled" Value="True" />
+                </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
 
         <ContextMenu x:Key="WidgetMenu">
+            <MenuItem Header="Settings…" Command="{Binding OpenSettingsCommand}" />
+            <Separator />
             <MenuItem Header="Always on top" IsCheckable="True" IsChecked="{Binding IsPinned, Mode=TwoWay}" />
             <MenuItem Header="Collapse to pill" IsCheckable="True" IsChecked="{Binding IsCollapsed, Mode=TwoWay}" />
             <MenuItem Header="Minimize to taskbar" Click="MinimizeToTaskbar_Click" />
+            <MenuItem Header="Hide to notification area" Command="{Binding MinimizeToTrayCommand}" />
+            <MenuItem Header="Show artwork" IsCheckable="True" IsChecked="{Binding ShowThumbnails, Mode=TwoWay}" />
             <MenuItem Header="Start with Windows" IsCheckable="True" IsChecked="{Binding StartWithWindows, Mode=TwoWay}" />
             <MenuItem Header="Acrylic glass (Windows 11)" IsCheckable="True" IsChecked="{Binding AcrylicBackdrop, Mode=TwoWay}"
                       Visibility="{Binding AcrylicSupported, Converter={StaticResource BoolToVisibility}}" />
@@ -142,23 +163,30 @@
             <MenuItem Header="Pause all" Command="{Binding PauseAllCommand}" />
             <MenuItem Header="Mute / unmute all" Command="{Binding MuteAllCommand}" />
             <Separator />
-            <MenuItem Header="Exit" Command="{Binding CloseCommand}" />
+            <MenuItem Header="Exit" Command="{Binding ExitCommand}" />
         </ContextMenu>
     </Window.Resources>
 
     <!-- Outer margin leaves room for the drop shadow. -->
-    <Grid x:Name="RootGrid" Margin="10" ContextMenu="{StaticResource WidgetMenu}">
+    <Grid x:Name="RootGrid" Margin="10" ContextMenu="{StaticResource WidgetMenu}" Opacity="{Binding WidgetOpacity}">
 
         <!-- ===================== Full stacked panel ===================== -->
         <Grid Width="348" Visibility="{Binding ShowPanel, Converter={StaticResource BoolToVisibility}}">
             <!-- Shadow plate is a sibling so the effect does not rasterise the text. -->
-            <Border x:Name="PanelPlate" CornerRadius="12" Background="{StaticResource PanelBrush}">
+            <Border x:Name="PanelPlate" CornerRadius="12" Background="{DynamicResource PanelBrush}">
                 <Border.Effect>
                     <DropShadowEffect BlurRadius="18" ShadowDepth="3" Direction="270" Opacity="0.45" Color="#000000" RenderingBias="Performance" />
                 </Border.Effect>
             </Border>
 
-            <Border x:Name="PanelFrame" CornerRadius="12" Background="Transparent" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="1"
+            <!-- Hotkey highlight: pulses when the shortcut is pressed while the widget is already on screen. -->
+            <Border x:Name="PanelGlow" CornerRadius="12" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="2" Opacity="0" IsHitTestVisible="False">
+                <Border.Effect>
+                    <DropShadowEffect x:Name="PanelGlowShadow" BlurRadius="18" ShadowDepth="0" Opacity="0.9" Color="White" />
+                </Border.Effect>
+            </Border>
+
+            <Border x:Name="PanelFrame" CornerRadius="12" Background="Transparent" BorderBrush="{DynamicResource PanelBorderBrush}" BorderThickness="1"
                     MouseLeftButtonDown="DragSurface_MouseLeftButtonDown">
                 <StackPanel>
                     <!-- Header / drag bar -->
@@ -175,18 +203,18 @@
 
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBlock Text="&#xE8D6;" FontFamily="{StaticResource IconFont}" FontSize="13"
-                                       Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" />
+                                       Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
                             <TextBlock Text="Now Playing" FontWeight="SemiBold" Margin="8,0,6,0" VerticalAlignment="Center" />
-                            <Border CornerRadius="8" Background="{StaticResource AccentSoftBrush}" Padding="6,1" VerticalAlignment="Center">
-                                <TextBlock Text="{Binding SessionCount}" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}" />
+                            <Border CornerRadius="8" Background="{DynamicResource AccentSoftBrush}" Padding="6,1" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding SessionCount}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" />
                             </Border>
                             <Ellipse Width="7" Height="7" Margin="8,0,0,0" VerticalAlignment="Center" ToolTip="{Binding BridgeStatusText}">
                                 <Ellipse.Style>
                                     <Style TargetType="Ellipse">
-                                        <Setter Property="Fill" Value="{StaticResource DisconnectedBrush}" />
+                                        <Setter Property="Fill" Value="{DynamicResource DisconnectedBrush}" />
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding BridgeConnected}" Value="True">
-                                                <Setter Property="Fill" Value="{StaticResource ConnectedBrush}" />
+                                                <Setter Property="Fill" Value="{DynamicResource ConnectedBrush}" />
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
@@ -195,7 +223,7 @@
                         </StackPanel>
                     </DockPanel>
 
-                    <Border Height="1" Background="{StaticResource DividerBrush}" Margin="12,0,12,2" />
+                    <Border Height="1" Background="{DynamicResource DividerBrush}" Margin="12,0,12,2" />
 
                     <!-- Every active session, simultaneously. -->
                     <ScrollViewer Style="{StaticResource OverlayScrollViewer}" MaxHeight="460" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
@@ -218,17 +246,23 @@
                 </Style>
             </Grid.Style>
 
-            <Border x:Name="PillPlate" CornerRadius="18" Background="{StaticResource PanelBrush}">
+            <Border x:Name="PillPlate" CornerRadius="18" Background="{DynamicResource PanelBrush}">
                 <Border.Effect>
                     <DropShadowEffect BlurRadius="14" ShadowDepth="2" Direction="270" Opacity="0.4" Color="#000000" RenderingBias="Performance" />
                 </Border.Effect>
             </Border>
 
-            <Border x:Name="PillFrame" CornerRadius="18" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="1" Background="Transparent"
+            <Border x:Name="PillGlow" CornerRadius="18" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="2" Opacity="0" IsHitTestVisible="False">
+                <Border.Effect>
+                    <DropShadowEffect x:Name="PillGlowShadow" BlurRadius="18" ShadowDepth="0" Opacity="0.9" Color="White" />
+                </Border.Effect>
+            </Border>
+
+            <Border x:Name="PillFrame" CornerRadius="18" BorderBrush="{DynamicResource PanelBorderBrush}" BorderThickness="1" Background="Transparent"
                     Padding="12,4,4,4" MouseLeftButtonDown="DragSurface_MouseLeftButtonDown">
                 <StackPanel Orientation="Horizontal">
                     <TextBlock Text="&#xE8D6;" FontFamily="{StaticResource IconFont}" FontSize="13"
-                               Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" />
+                               Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
                     <TextBlock Text="{Binding PillText}" Margin="8,0,8,0" VerticalAlignment="Center" />
                     <Button Style="{StaticResource IconButton}" Command="{Binding PauseAllCommand}" Content="&#xE769;" ToolTip="Pause all"
                             Visibility="{Binding HasSessions, Converter={StaticResource BoolToVisibility}}" />
