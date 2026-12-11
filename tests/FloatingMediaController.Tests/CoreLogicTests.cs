@@ -55,6 +55,21 @@ public class BridgeHandshakeTests
     [InlineData("http://localhost", false)]
     public void OriginPolicy(string origin, bool allowed) =>
         Assert.Equal(allowed, BrowserBridgeServer.IsAllowedOrigin(origin));
+
+    [Theory]
+    [InlineData(42L)]
+    [InlineData(2100250257L)] // seen from Edge
+    [InlineData(3000000000L)] // beyond Int32: must not be dropped
+    public void ParseTab_AcceptsLargeTabIds(long tabId)
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(
+            $"{{\"tabId\":{tabId},\"title\":\"T\",\"url\":\"https://www.youtube.com/\",\"paused\":false,\"volume\":0.5}}");
+        var tab = BrowserBridgeServer.ParseTab(doc.RootElement);
+        Assert.NotNull(tab);
+        Assert.Equal(tabId, tab!.TabId);
+        Assert.False(tab.Paused);
+        Assert.Equal(0.5, tab.Volume);
+    }
 }
 
 public class AppMatcherTests
