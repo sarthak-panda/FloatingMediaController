@@ -23,7 +23,16 @@ public sealed record BrowserTabSnapshot(
     bool Muted,
     MediaTimeline? Timeline = null,
     bool CanPrevious = true,
-    bool CanNext = true);
+    bool CanNext = true,
+    TabSleep Sleep = TabSleep.Awake);
+
+/// <summary>A tab the browser put to sleep (frozen or discarded) is kept listed; a command wakes it.</summary>
+public enum TabSleep
+{
+    Awake,
+    Asleep,
+    Waking,
+}
 
 public sealed record BridgeState(IReadOnlyList<BrowserTabSnapshot> Tabs, IReadOnlyList<string> ConnectedBrowsers)
 {
@@ -336,7 +345,8 @@ public sealed class BrowserBridgeServer : IDisposable
             timeline,
             // Extensions before 1.2 do not report these; keep their buttons enabled.
             GetBool(element, "canPrevious", true),
-            GetBool(element, "canNext", true));
+            GetBool(element, "canNext", true),
+            GetBool(element, "waking", false) ? TabSleep.Waking : GetBool(element, "asleep", false) ? TabSleep.Asleep : TabSleep.Awake);
     }
 
     /// <summary>
@@ -428,7 +438,8 @@ public sealed class BrowserBridgeServer : IDisposable
                     tab.Muted,
                     tab.Timeline,
                     tab.CanPrevious,
-                    tab.CanNext));
+                    tab.CanNext,
+                    tab.Sleep));
             }
         }
 
@@ -550,7 +561,7 @@ public sealed class BrowserBridgeServer : IDisposable
 
     internal sealed record TabState(
         long TabId, string Title, string Url, string? FavIconUrl, bool Paused, double Volume, bool Muted, MediaTimeline? Timeline = null,
-        bool CanPrevious = true, bool CanNext = true);
+        bool CanPrevious = true, bool CanNext = true, TabSleep Sleep = TabSleep.Awake);
 
     private sealed class BridgeConnection
     {

@@ -9,6 +9,8 @@ const BRIDGE_URL = `ws://127.0.0.1:${PORT}`;
 const KEEPALIVE_MS = 20000; // < 30 s so Chrome keeps the service worker alive while connected
 const MAX_BACKOFF_MS = 15000;
 const RECONNECT_ALARM = "fmc-reconnect";
+const ACK_MS = 1500; // a page that has not answered a command by then is not running (frozen / sleeping)
+const WAKE_TIMEOUT_MS = 30000; // a woken tab that shows no media by then is dropped
 
 /** @type {WebSocket | null} */
 let socket = null;
@@ -19,8 +21,11 @@ let browserName = "Chrome";
 const browserReady = detectBrowser().then((name) => (browserName = name));
 
 /**
- * tabId -> { frames: Map<frameId, state>, title, url, favIconUrl }
+ * tabId -> { frames: Map<frameId, state>, title, url, favIconUrl, asleep, waking, pending }
  * state = { paused, volume, muted, mediaTitle, artist, ts }
+ * asleep:  the page is frozen or discarded, so its media cannot play; the row stays, as a sleeping tab.
+ * waking:  { intent, timer } while a sleeping tab is reloaded to carry out a command.
+ * pending: level changes made while asleep, applied when the tab next wakes.
  */
 const tabs = new Map();
 
@@ -153,6 +158,7 @@ function toWire(tabId, entry) {
   const primary = primaryFrame(entry);
   if (!primary) return null;
   const s = primary.state;
+  const asleep = !!entry.asleep || !!entry.waking;
   return {
     tabId,
     frameId: primary.frameId,
@@ -160,13 +166,15 @@ function toWire(tabId, entry) {
     artist: s.artist || "",
     url: entry.url || "",
     favIconUrl: entry.favIconUrl || null,
-    paused: !!s.paused,
+    paused: asleep || !!s.paused,
     volume: typeof s.volume === "number" ? s.volume : 1,
     muted: !!s.muted,
     position: typeof s.position === "number" ? s.position : 0,
     duration: typeof s.duration === "number" ? s.duration : null,
     canPrevious: !!s.canPrevious,
     canNext: !!s.canNext,
+    asleep: !!entry.asleep && !entry.waking,
+    waking: !!entry.waking,
   };
 }
 
@@ -208,11 +216,20 @@ function dropTab(tabId) {
 
 // Reports from content scripts (one per frame).
 chrome.runtime.onMessage.addListener((msg, sender) => {
-  if (!msg || msg.type !== "fmc:state" || !sender.tab || sender.tab.id === undefined) return;
+  if (!msg || !sender.tab || sender.tab.id === undefined) return;
+  if (msg.type === "fmc:asleep") {
+    markAsleep(sender.tab.id);
+    return;
+  }
+  if (msg.type !== "fmc:state") return;
   const tabId = sender.tab.id;
   const frameId = sender.frameId || 0;
   const state = msg.state || {};
   let entry = tabs.get(tabId);
+
+  // While a sleeping tab reloads, the old page unloading and the new one starting say "no media":
+  // keep the row until the media is back (or the wake times out).
+  if (!state.hasMedia && entry && entry.waking) return;
 
   if (!state.hasMedia) {
     if (entry && entry.frames.delete(frameId)) {
@@ -226,23 +243,149 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
     entry = { frames: new Map() };
     tabs.set(tabId, entry);
   }
+  let intent = null;
+  if (entry.asleep || entry.waking) {
+    // A running page is reporting again: what was kept from before the tab slept is stale.
+    entry.frames.clear();
+    if (entry.waking) {
+      intent = entry.waking.intent;
+      clearTimeout(entry.waking.timer);
+    } else if (entry.pending) {
+      intent = { ...entry.pending, play: undefined }; // woken by the user: only re-apply level changes
+    }
+    entry.asleep = false;
+    entry.waking = null;
+    entry.pending = null;
+  }
   entry.title = sender.tab.title;
   entry.url = sender.tab.url;
   entry.favIconUrl = sender.tab.favIconUrl;
   entry.frames.set(frameId, { ...state, ts: Date.now() });
   sendTab(tabId);
+  if (intent) {
+    // Carry out what the user asked for while the tab was asleep, in the frame that has the media now.
+    chrome.tabs.sendMessage(tabId, { type: "fmc:cmd", cmd: "restore", ...intent }, { frameId }).catch(() => {});
+  }
 });
 
-chrome.tabs.onRemoved.addListener((tabId) => dropTab(tabId));
+// ------------------------------------------------------------------ sleeping tabs
 
-/** Sleeping tabs (discarded, or frozen by Edge/Chrome) have no running page, so their media is gone. */
+/** Sleeping tabs (discarded, or frozen by Edge/Chrome) have no running page: their media cannot play. */
 function isAsleep(tab) {
   return !!(tab && (tab.discarded || tab.frozen));
 }
 
+/** Keeps a sleeping tab listed, as paused and asleep, so it can be woken from the widget. */
+function markAsleep(tabId) {
+  const entry = tabs.get(tabId);
+  if (!entry || entry.asleep || entry.waking) return;
+  entry.asleep = true;
+  sendTab(tabId);
+}
+
+/** What a command to a sleeping tab should do once the tab is running again. */
+function intentFor(msg, entry) {
+  const primary = primaryFrame(entry);
+  const last = primary ? primary.state : {};
+  const intent = { ...((entry.waking && entry.waking.intent) || entry.pending || {}) };
+  switch (msg.action) {
+    case "togglePlay":
+      intent.play = !(entry.waking && intent.play); // a second toggle while waking cancels the first
+      break;
+    case "play":
+      intent.play = true;
+      break;
+    case "pause":
+      intent.play = false;
+      break;
+    case "seek":
+      intent.position = Number(msg.position);
+      if (intent.play === undefined) intent.play = false; // stay paused where the user put it
+      break;
+    case "next":
+    case "previous":
+      intent.skip = msg.action;
+      intent.play = true;
+      break;
+    case "setVolume":
+      intent.volume = Number(msg.volume);
+      break;
+    case "setMute":
+      intent.muted = !!msg.muted;
+      break;
+  }
+  if (intent.position === undefined && !intent.skip && typeof last.position === "number") intent.position = last.position;
+  return intent;
+}
+
+/**
+ * Applies a command to a sleeping tab. Level changes are remembered (and shown) without waking it;
+ * anything that needs the page running reloads the tab in the background, keeping its place.
+ */
+function commandAsleep(tabId, entry, msg) {
+  const intent = intentFor(msg, entry);
+  const needsPage = !!intent.play || !!intent.skip || msg.action === "seek";
+  const primary = primaryFrame(entry);
+  if (primary) {
+    if (msg.action === "setVolume") primary.state.volume = intent.volume;
+    if (msg.action === "setMute") primary.state.muted = intent.muted;
+    if (msg.action === "seek") primary.state.position = intent.position;
+  }
+
+  if (entry.waking) {
+    entry.waking.intent = intent;
+  } else if (needsPage) {
+    entry.pending = null;
+    entry.waking = {
+      intent,
+      timer: setTimeout(() => {
+        const e = tabs.get(tabId);
+        if (e && e.waking) dropTab(tabId); // never came back with media: don't leave a ghost
+      }, WAKE_TIMEOUT_MS),
+    };
+    chrome.tabs.reload(tabId).catch(() => dropTab(tabId));
+  } else {
+    entry.pending = intent;
+  }
+  sendTab(tabId);
+}
+
+/** Sends a command and reports "ok", "gone" (no content script) or "timeout" (page not running). */
+function deliver(tabId, payload, options) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish("timeout"), ACK_MS);
+    // Content scripts before 1.3 do not acknowledge; they resolve with undefined, which still means "alive".
+    chrome.tabs.sendMessage(tabId, payload, options).then(() => finish("ok"), () => finish("gone"));
+  });
+}
+
+async function injectInto(tabId) {
+  await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ["page-hook.js"], world: "MAIN" });
+  await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ["content.js"] });
+}
+
+chrome.tabs.onRemoved.addListener((tabId) => dropTab(tabId));
+
+// Discarding can give a tab a new id.
+chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
+  const entry = tabs.get(removedTabId);
+  if (!entry) return;
+  dropTab(removedTabId);
+  tabs.set(addedTabId, entry);
+  entry.asleep = true;
+  sendTab(addedTabId);
+});
+
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.discarded === true || changeInfo.frozen === true) {
-    dropTab(tabId);
+    markAsleep(tabId);
     return;
   }
   if (changeInfo.discarded === false || changeInfo.frozen === false) {
@@ -280,14 +423,50 @@ function handleCommand(msg) {
     return;
   }
   if (!COMMANDS.has(msg.action) || typeof msg.tabId !== "number") return;
+  runCommand(msg);
+}
+
+async function runCommand(msg) {
+  const tabId = msg.tabId;
+  const entry = tabs.get(tabId);
+  if (entry && (entry.asleep || entry.waking)) {
+    commandAsleep(tabId, entry, msg);
+    return;
+  }
+  if (entry) {
+    // The browser may have put the tab to sleep without telling us (no event, or a missed one).
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab) {
+      dropTab(tabId);
+      return;
+    }
+    if (isAsleep(tab)) {
+      entry.asleep = true;
+      commandAsleep(tabId, entry, msg);
+      return;
+    }
+  }
 
   const payload = { type: "fmc:cmd", cmd: msg.action, volume: msg.volume, muted: msg.muted, position: msg.position };
-  const entry = tabs.get(msg.tabId);
   const primary = entry && primaryFrame(entry);
-
   // "pause" goes to every frame so Pause All really silences the tab.
   const options = msg.action === "pause" || !primary ? undefined : { frameId: primary.frameId };
-  chrome.tabs.sendMessage(msg.tabId, payload, options).catch(() => {});
+
+  let result = await deliver(tabId, payload, options);
+  if (result === "gone") {
+    // No content script (orphaned by an extension update, or the frame changed): put it back and retry.
+    try {
+      await injectInto(tabId);
+      result = await deliver(tabId, payload, undefined);
+    } catch (_) {
+      result = "timeout"; // scripts cannot run in it: treat it like a sleeping page
+    }
+  }
+  if (result !== "ok" && entry && tabs.get(tabId) === entry && !entry.asleep && !entry.waking) {
+    // The page did not answer: it is frozen or otherwise not running. Treat it as asleep and wake it.
+    entry.asleep = true;
+    commandAsleep(tabId, entry, msg);
+  }
 }
 
 // ------------------------------------------------------------------ lifecycle
@@ -321,12 +500,12 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   sweepTabs();
 });
 
-/** Safety net for missed events: forget tabs that were closed or have gone to sleep. */
+/** Safety net for missed events: forget closed tabs, mark sleeping ones. */
 async function sweepTabs() {
   for (const tabId of [...tabs.keys()]) {
     try {
       const tab = await chrome.tabs.get(tabId);
-      if (isAsleep(tab)) dropTab(tabId);
+      if (isAsleep(tab)) markAsleep(tabId);
     } catch (_) {
       dropTab(tabId); // no such tab any more
     }
