@@ -272,6 +272,31 @@ internal interface ISimpleAudioVolume
     int GetMute([MarshalAs(UnmanagedType.Bool)] out bool isMuted);
 }
 
+/// <summary>
+/// Per-channel session volume. Some Windows builds no longer hand out <see cref="ISimpleAudioVolume"/>
+/// from a session control (E_NOINTERFACE) but still expose this one.
+/// </summary>
+[ComImport]
+[Guid("1C158861-B533-4B30-B1CF-E853E51C59B8")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IChannelAudioVolume
+{
+    [PreserveSig]
+    int GetChannelCount(out uint count);
+
+    [PreserveSig]
+    int SetChannelVolume(uint index, float level, ref Guid eventContext);
+
+    [PreserveSig]
+    int GetChannelVolume(uint index, out float level);
+
+    [PreserveSig]
+    int SetAllVolumes(uint count, [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] float[] levels, ref Guid eventContext);
+
+    [PreserveSig]
+    int GetAllVolumes(uint count, [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0), Out] float[] levels);
+}
+
 [ComImport]
 [Guid("24918ACC-64B3-37C1-8CA9-74A66E9957A8")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

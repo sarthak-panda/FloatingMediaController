@@ -23,6 +23,10 @@ public interface ISessionController
     void SetVolume(SessionViewModel session, double level);
 
     void SetMute(SessionViewModel session, bool muted);
+
+    void Skip(SessionViewModel session, bool next);
+
+    void Seek(SessionViewModel session, TimeSpan position);
 }
 
 /// <summary>One stacked row in the widget.</summary>
@@ -49,6 +53,16 @@ public sealed class SessionViewModel : ObservableObject
     private DateTime _lastUserVolume;
     private DateTime _lastUserMute;
     private DateTime _lastUserPlay;
+    private bool _canSkipPrevious;
+    private bool _canSkipNext;
+    private bool _hasTimeline;
+    private bool _canSeek;
+    private double _durationSeconds;
+    private double _positionSeconds;
+    private double _anchorSeconds;
+    private DateTimeOffset _anchorTime;
+    private bool _isSeeking;
+    private DateTime _lastUserSeek;
 
     public SessionViewModel(string key, SessionKind kind, ISessionController controller)
     {
@@ -57,6 +71,8 @@ public sealed class SessionViewModel : ObservableObject
         _controller = controller;
         TogglePlayCommand = new RelayCommand(_ => _controller.TogglePlay(this), _ => CanPlayPause);
         ToggleMuteCommand = new RelayCommand(_ => SetMuteByUser(!IsMuted), _ => HasVolume);
+        PreviousCommand = new RelayCommand(_ => _controller.Skip(this, next: false), _ => CanSkipPrevious);
+        NextCommand = new RelayCommand(_ => _controller.Skip(this, next: true), _ => CanSkipNext);
     }
 
     public string Key { get; }
@@ -80,6 +96,76 @@ public sealed class SessionViewModel : ObservableObject
     public ICommand TogglePlayCommand { get; }
 
     public ICommand ToggleMuteCommand { get; }
+
+    public ICommand PreviousCommand { get; }
+
+    public ICommand NextCommand { get; }
+
+    public bool CanSkipPrevious
+    {
+        get => _canSkipPrevious;
+        set
+        {
+            if (SetProperty(ref _canSkipPrevious, value))
+            {
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+    }
+
+    public bool CanSkipNext
+    {
+        get => _canSkipNext;
+        set
+        {
+            if (SetProperty(ref _canSkipNext, value))
+            {
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+    }
+
+    /// <summary>True when the source reports a finite length: shows the progress bar.</summary>
+    public bool HasTimeline
+    {
+        get => _hasTimeline;
+        private set => SetProperty(ref _hasTimeline, value);
+    }
+
+    public bool CanSeek
+    {
+        get => _canSeek;
+        private set => SetProperty(ref _canSeek, value);
+    }
+
+    public double DurationSeconds
+    {
+        get => _durationSeconds;
+        private set
+        {
+            if (SetProperty(ref _durationSeconds, value))
+            {
+                OnPropertyChanged(nameof(DurationText));
+            }
+        }
+    }
+
+    /// <summary>Shown position in seconds; while the user drags the bar it follows the drag instead.</summary>
+    public double PositionSeconds
+    {
+        get => _positionSeconds;
+        set
+        {
+            if (SetProperty(ref _positionSeconds, value))
+            {
+                OnPropertyChanged(nameof(PositionText));
+            }
+        }
+    }
+
+    public string PositionText => FormatTime(_positionSeconds);
+
+    public string DurationText => FormatTime(_durationSeconds);
 
     public string Title
     {
@@ -110,6 +196,14 @@ public sealed class SessionViewModel : ObservableObject
         get => _isPlaying;
         private set
         {
+            if (_isPlaying != value && HasTimeline && !_isSeeking)
+            {
+                // Freeze or restart the extrapolated position from where it is now.
+                Tick();
+                _anchorSeconds = _positionSeconds;
+                _anchorTime = DateTimeOffset.UtcNow;
+            }
+
             if (SetProperty(ref _isPlaying, value))
             {
                 OnPropertyChanged(nameof(PlayGlyph));
@@ -228,4 +322,70 @@ public sealed class SessionViewModel : ObservableObject
     }
 
     public void RefreshVolumeText() => OnPropertyChanged(nameof(VolumeText));
+
+    // ---- timeline ----
+
+    public void UpdateTimelineFromSource(TimeSpan? position, TimeSpan? duration, DateTimeOffset updatedAt, bool canSeek)
+    {
+        if (position is null || duration is null || duration.Value <= TimeSpan.Zero)
+        {
+            HasTimeline = false;
+            return;
+        }
+
+        HasTimeline = true;
+        CanSeek = canSeek;
+        DurationSeconds = Math.Round(duration.Value.TotalSeconds);
+
+        // Right after a seek the source may still report the old position: keep ours briefly.
+        if (DateTime.UtcNow - _lastUserSeek < TimeSpan.FromSeconds(1.5))
+        {
+            return;
+        }
+
+        _anchorSeconds = position.Value.TotalSeconds;
+        _anchorTime = updatedAt;
+        Tick();
+    }
+
+    /// <summary>Advances the shown position while playing (sources only report it on changes).</summary>
+    public void Tick()
+    {
+        if (!HasTimeline || _isSeeking)
+        {
+            return;
+        }
+
+        var seconds = _anchorSeconds;
+        if (IsPlaying)
+        {
+            seconds += Math.Max(0, (DateTimeOffset.UtcNow - _anchorTime).TotalSeconds);
+        }
+
+        PositionSeconds = Math.Clamp(Math.Floor(seconds), 0, _durationSeconds);
+    }
+
+    public void BeginSeek() => _isSeeking = CanSeek && HasTimeline;
+
+    public void CommitSeek(double seconds)
+    {
+        if (!_isSeeking)
+        {
+            return;
+        }
+
+        _isSeeking = false;
+        var target = Math.Clamp(seconds, 0, _durationSeconds);
+        _lastUserSeek = DateTime.UtcNow;
+        _anchorSeconds = target;
+        _anchorTime = DateTimeOffset.UtcNow;
+        PositionSeconds = Math.Floor(target);
+        _controller.Seek(this, TimeSpan.FromSeconds(target));
+    }
+
+    private static string FormatTime(double seconds)
+    {
+        var t = TimeSpan.FromSeconds(Math.Max(0, seconds));
+        return t.TotalHours >= 1 ? t.ToString(@"h\:mm\:ss") : t.ToString(@"m\:ss");
+    }
 }

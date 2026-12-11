@@ -14,7 +14,10 @@
     }
   }
 
-  const MEDIA_EVENTS = ["play", "playing", "pause", "volumechange", "ended", "emptied", "loadedmetadata"];
+  const MEDIA_EVENTS = [
+    "play", "playing", "pause", "volumechange", "ended", "emptied", "loadedmetadata",
+    "seeked", "durationchange", "ratechange",
+  ];
   const tracked = new Set();
   const touched = new WeakSet(); // elements the user controlled through the widget
   const gains = new WeakMap(); // element -> GainNode (Web Audio fallback)
@@ -78,6 +81,7 @@
       /* ignore */
     }
     const gain = gains.get(el);
+    const duration = Number.isFinite(el.duration) && el.duration > 0 ? Math.round(el.duration * 10) / 10 : null;
     return {
       hasMedia: true,
       paused: el.paused,
@@ -85,6 +89,9 @@
       muted: el.muted,
       mediaTitle,
       artist,
+      // The widget extrapolates the position while playing, so it is only re-sent on media events.
+      position: Math.round((el.currentTime || 0) * 10) / 10,
+      duration,
     };
   }
 
@@ -191,6 +198,56 @@
     }, 250);
   }
 
+  // Site players that keep their own playlist: click their buttons so skip behaves like the page's own.
+  const SKIP_BUTTONS = {
+    next: [
+      ".ytp-next-button", // YouTube
+      "ytmusic-player-bar .next-button", // YouTube Music
+      "[data-testid='control-button-skip-forward']", // Spotify
+      ".skipControl__next", // SoundCloud
+      "[aria-label='Next']",
+      "[aria-label='Next track']",
+    ],
+    previous: [
+      ".ytp-prev-button",
+      "ytmusic-player-bar .previous-button",
+      "[data-testid='control-button-skip-back']",
+      ".skipControl__previous",
+      "[aria-label='Previous']",
+      "[aria-label='Previous track']",
+    ],
+  };
+
+  function clickSkipButton(which) {
+    for (const selector of SKIP_BUTTONS[which]) {
+      let button = null;
+      try {
+        button = document.querySelector(selector);
+      } catch (_) {
+        continue;
+      }
+      // Known player buttons may be hidden by the layout yet still work (YouTube keeps the next link in a
+      // display:none button); only the generic aria-label matches must be visible to count.
+      const generic = selector.startsWith("[aria-label");
+      if (button && !button.disabled && button.getAttribute("aria-disabled") !== "true" && (!generic || button.offsetParent !== null)) {
+        button.click();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function skip(el, which) {
+    if (clickSkipButton(which)) return;
+    if (!el) return;
+    // No playlist controls on the page: restart, or jump to the end (lets autoplay move on).
+    if (which === "previous") {
+      el.currentTime = 0;
+    } else if (Number.isFinite(el.duration) && el.duration > 0) {
+      el.currentTime = Math.max(0, el.duration - 0.25);
+    }
+  }
+
   function onCommand(msg) {
     if (!msg || msg.type !== "fmc:cmd") return;
     if (msg.cmd === "report") {
@@ -218,6 +275,15 @@
         break;
       case "setVolume":
         if (el) setVolume(el, msg.volume);
+        break;
+      case "seek":
+        if (el && Number.isFinite(Number(msg.position)) && Number.isFinite(el.duration)) {
+          el.currentTime = Math.min(Math.max(0, Number(msg.position)), el.duration);
+        }
+        break;
+      case "next":
+      case "previous":
+        skip(el, msg.cmd);
         break;
       case "setMute":
         if (el) {

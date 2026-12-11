@@ -11,7 +11,13 @@ public sealed record MediaSessionSnapshot(
     string Artist,
     bool IsPlaying,
     bool CanPlayPause,
-    byte[]? Thumbnail);
+    byte[]? Thumbnail,
+    bool CanSkipPrevious = false,
+    bool CanSkipNext = false,
+    MediaTimeline? Timeline = null);
+
+/// <summary>Playback position as last reported, plus when it was reported (to extrapolate while playing).</summary>
+public sealed record MediaTimeline(TimeSpan Position, TimeSpan Duration, DateTimeOffset UpdatedAt, bool CanSeek);
 
 /// <summary>
 /// Watches every Global System Media Transport Controls (GSMTC) session — VLC 4, Spotify,
@@ -144,6 +150,43 @@ public sealed class MediaSessionService : IDisposable
         }
     }
 
+    public async Task SkipAsync(string key, bool next)
+    {
+        var tracker = Find(key);
+        if (tracker is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _ = next ? await tracker.Session.TrySkipNextAsync() : await tracker.Session.TrySkipPreviousAsync();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Skip failed");
+        }
+    }
+
+    public async Task SeekAsync(string key, TimeSpan position)
+    {
+        var tracker = Find(key);
+        if (tracker is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var start = tracker.Session.GetTimelineProperties().StartTime;
+            await tracker.Session.TryChangePlaybackPositionAsync((start + position).Ticks);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Seek failed");
+        }
+    }
+
     private SessionTracker? Find(string key)
     {
         lock (_gate)
@@ -176,7 +219,9 @@ public sealed class MediaSessionService : IDisposable
         lock (_gate)
         {
             return _trackers
-                .Select(t => new MediaSessionSnapshot(t.Key, t.AppId, t.Title, t.Artist, t.IsPlaying, t.CanPlayPause, t.Thumbnail))
+                .Select(t => new MediaSessionSnapshot(
+                    t.Key, t.AppId, t.Title, t.Artist, t.IsPlaying, t.CanPlayPause, t.Thumbnail,
+                    t.CanSkipPrevious, t.CanSkipNext, t.Timeline))
                 .ToList();
         }
     }
@@ -258,6 +303,9 @@ public sealed class MediaSessionService : IDisposable
                 Artist = previous.Artist;
                 IsPlaying = previous.IsPlaying;
                 CanPlayPause = previous.CanPlayPause;
+                CanSkipPrevious = previous.CanSkipPrevious;
+                CanSkipNext = previous.CanSkipNext;
+                Timeline = previous.Timeline;
                 Thumbnail = previous.Thumbnail;
                 _thumbnailFor = previous._thumbnailFor;
             }
@@ -279,6 +327,14 @@ public sealed class MediaSessionService : IDisposable
 
         public byte[]? Thumbnail { get; private set; }
 
+        public bool CanSkipPrevious { get; private set; }
+
+        public bool CanSkipNext { get; private set; }
+
+        public MediaTimeline? Timeline { get; private set; }
+
+        private bool _canSeek;
+
         public void Attach()
         {
             _attached = true;
@@ -286,6 +342,7 @@ public sealed class MediaSessionService : IDisposable
             {
                 Session.PlaybackInfoChanged += OnPlaybackInfoChanged;
                 Session.MediaPropertiesChanged += OnMediaPropertiesChanged;
+                Session.TimelinePropertiesChanged += OnTimelinePropertiesChanged;
             }
             catch (Exception ex)
             {
@@ -293,6 +350,7 @@ public sealed class MediaSessionService : IDisposable
             }
 
             UpdatePlayback();
+            UpdateTimeline();
             _ = UpdatePropertiesAsync();
         }
 
@@ -303,6 +361,7 @@ public sealed class MediaSessionService : IDisposable
             {
                 Session.PlaybackInfoChanged -= OnPlaybackInfoChanged;
                 Session.MediaPropertiesChanged -= OnMediaPropertiesChanged;
+                Session.TimelinePropertiesChanged -= OnTimelinePropertiesChanged;
             }
             catch
             {
@@ -313,7 +372,42 @@ public sealed class MediaSessionService : IDisposable
         private void OnPlaybackInfoChanged(GlobalSystemMediaTransportControlsSession sender, PlaybackInfoChangedEventArgs args)
         {
             UpdatePlayback();
+            UpdateTimeline(); // play/pause re-anchors the position
             _owner.QueueNotify();
+        }
+
+        private void OnTimelinePropertiesChanged(GlobalSystemMediaTransportControlsSession sender, TimelinePropertiesChangedEventArgs args)
+        {
+            UpdateTimeline();
+            _owner.QueueNotify();
+        }
+
+        private void UpdateTimeline()
+        {
+            try
+            {
+                var t = Session.GetTimelineProperties();
+                var duration = t.EndTime - t.StartTime;
+                if (duration <= TimeSpan.Zero)
+                {
+                    Timeline = null;
+                    return;
+                }
+
+                var position = t.Position - t.StartTime;
+                if (position < TimeSpan.Zero)
+                {
+                    position = TimeSpan.Zero;
+                }
+
+                // Some apps never set LastUpdatedTime; treat their position as current.
+                var updated = t.LastUpdatedTime.Year < 2000 ? DateTimeOffset.UtcNow : t.LastUpdatedTime;
+                Timeline = new MediaTimeline(position, duration, updated, _canSeek);
+            }
+            catch
+            {
+                // Session closed between event and read.
+            }
         }
 
         private void OnMediaPropertiesChanged(GlobalSystemMediaTransportControlsSession sender, MediaPropertiesChangedEventArgs args) =>
@@ -327,6 +421,9 @@ public sealed class MediaSessionService : IDisposable
                 IsPlaying = info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
                 var controls = info.Controls;
                 CanPlayPause = controls.IsPlayPauseToggleEnabled || controls.IsPlayEnabled || controls.IsPauseEnabled;
+                CanSkipPrevious = controls.IsPreviousEnabled;
+                CanSkipNext = controls.IsNextEnabled;
+                _canSeek = controls.IsPlaybackPositionEnabled;
             }
             catch
             {

@@ -24,6 +24,8 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
     private readonly AudioMixerService _audio = new();
     private readonly BrowserBridgeServer _bridge = new();
     private readonly Dictionary<string, SessionViewModel> _byKey = new(StringComparer.Ordinal);
+    private readonly DispatcherTimer _progressTimer;
+    private readonly HashSet<string> _unmatchedLogged = new(StringComparer.OrdinalIgnoreCase);
 
     private IReadOnlyList<MediaSessionSnapshot> _mediaSnapshot = Array.Empty<MediaSessionSnapshot>();
     private IReadOnlyList<AudioSessionSnapshot> _audioSnapshot = Array.Empty<AudioSessionSnapshot>();
@@ -45,6 +47,7 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         _dispatcher = dispatcher;
         _isPinned = settings.Current.IsPinned;
         _isCollapsed = settings.Current.IsCollapsed;
+        StartupManager.RefreshPathIfEnabled();
         _startWithWindows = StartupManager.IsEnabled;
 
         _media.SessionsUpdated += s =>
@@ -69,6 +72,27 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         ToggleCollapseCommand = new RelayCommand(() => IsCollapsed = !IsCollapsed);
         ToggleStartupCommand = new RelayCommand(() => StartWithWindows = !StartWithWindows);
         CloseCommand = new RelayCommand(() => Application.Current.MainWindow?.Close());
+
+        // Moves progress bars along between source updates; idles when nothing is playing.
+        _progressTimer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => TickProgress(), _dispatcher);
+        _progressTimer.Stop();
+    }
+
+    private void TickProgress()
+    {
+        foreach (var session in Sessions)
+        {
+            session.Tick();
+        }
+    }
+
+    private void UpdateProgressTimer()
+    {
+        var needed = ShowPanel && Sessions.Any(s => s.HasTimeline && s.IsPlaying);
+        if (needed != _progressTimer.IsEnabled)
+        {
+            _progressTimer.IsEnabled = needed;
+        }
     }
 
     public ObservableCollection<SessionViewModel> Sessions { get; } = new();
@@ -245,7 +269,13 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
                 continue;
             }
 
-            var matched = audio.Where(a => AppMatcher.Matches(session.AppId, a.ProcessName, a.PackageFamilyName)).ToList();
+            var matched = audio.Where(a => AppMatcher.Matches(session.AppId, a.ProcessName, a.PackageFamilyName, a.ExePath)).ToList();
+            if (matched.Count == 0 && audio.Count > 0 && _unmatchedLogged.Add(session.AppId))
+            {
+                // Once per app: what we had to match against, so missing volume controls can be diagnosed.
+                Log.Info($"No audio session matches '{session.AppId}'. Audio sessions: " +
+                         string.Join("; ", audio.Select(a => $"{a.ProcessName} (pfn={a.PackageFamilyName ?? "-"}, exe={a.ExePath ?? "-"})").Distinct()));
+            }
             foreach (var a in matched)
             {
                 claimed.Add(a.ProcessId);
@@ -312,9 +342,12 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         vm.Monogram = Monogram(site);
         vm.CanPlayPause = true;
         vm.HasVolume = true;
+        vm.CanSkipPrevious = true;
+        vm.CanSkipNext = true;
         vm.UpdatePlayingFromSource(!tab.Paused);
         vm.UpdateVolumeFromSource(tab.Volume * 100);
         vm.UpdateMuteFromSource(tab.Muted);
+        vm.UpdateTimelineFromSource(tab.Timeline?.Position, tab.Timeline?.Duration, tab.Timeline?.UpdatedAt ?? default, tab.Timeline?.CanSeek ?? false);
 
         var iconKey = "fav:" + tab.FavIconUrl;
         if (vm.IconKey != iconKey)
@@ -335,7 +368,11 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         vm.Subtitle = string.IsNullOrWhiteSpace(session.Artist) ? app : $"{session.Artist} • {app}";
         vm.Monogram = Monogram(app);
         vm.CanPlayPause = session.CanPlayPause;
+        vm.CanSkipPrevious = session.CanSkipPrevious;
+        vm.CanSkipNext = session.CanSkipNext;
         vm.UpdatePlayingFromSource(session.IsPlaying);
+        vm.UpdateTimelineFromSource(
+            session.Timeline?.Position, session.Timeline?.Duration, session.Timeline?.UpdatedAt ?? default, session.Timeline?.CanSeek ?? false);
         ApplyAudioLevels(vm, matched);
         EnsureAppIcon(vm, session.AppId, exe, session.Thumbnail);
     }
@@ -351,6 +388,8 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         vm.Subtitle = active ? "Playing audio • local player" : "Idle • local player";
         vm.Monogram = Monogram(app);
         vm.CanPlayPause = true;
+        vm.CanSkipPrevious = true;
+        vm.CanSkipNext = true;
         vm.UpdatePlayingFromSource(active);
         ApplyAudioLevels(vm, sessions);
         EnsureAppIcon(vm, processName, exe, null);
@@ -420,6 +459,7 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         OnPropertyChanged(nameof(ShowPanel));
         OnPropertyChanged(nameof(ShowExpand));
         OnPropertyChanged(nameof(PillText));
+        UpdateProgressTimer();
     }
 
     // ------------------------------------------------------------------ actions
@@ -471,6 +511,35 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         UpdateAggregates();
     }
 
+    public void Skip(SessionViewModel session, bool next)
+    {
+        switch (session.Kind)
+        {
+            case SessionKind.MediaSession when session.MediaKey is not null:
+                _ = _media.SkipAsync(session.MediaKey, next);
+                break;
+            case SessionKind.BrowserTab:
+                _bridge.Send(session.ConnectionId, new { action = next ? "next" : "previous", tabId = session.TabId });
+                break;
+            case SessionKind.AudioOnly:
+                AppCommandSender.Send(session.Pids, next ? AppCommandSender.NextTrack : AppCommandSender.PreviousTrack);
+                break;
+        }
+    }
+
+    public void Seek(SessionViewModel session, TimeSpan position)
+    {
+        switch (session.Kind)
+        {
+            case SessionKind.MediaSession when session.MediaKey is not null:
+                _ = _media.SeekAsync(session.MediaKey, position);
+                break;
+            case SessionKind.BrowserTab:
+                _bridge.Send(session.ConnectionId, new { action = "seek", tabId = session.TabId, position = Math.Round(position.TotalSeconds, 1) });
+                break;
+        }
+    }
+
     private void Pause(SessionViewModel session)
     {
         switch (session.Kind)
@@ -512,6 +581,7 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
 
     public void Dispose()
     {
+        _progressTimer.Stop();
         _media.Dispose();
         _bridge.Dispose();
         _audio.Dispose();

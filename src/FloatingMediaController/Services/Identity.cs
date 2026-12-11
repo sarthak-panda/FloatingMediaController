@@ -15,6 +15,13 @@ internal static class AppMatcher
         ["308046B0AF4A39CB"] = "firefox",
     };
 
+    // Some apps publish a vendor-prefixed AUMID that never names their executable,
+    // e.g. Opera GX: "OperaSoftware.OperaGXWebBrowser.1752584845" for opera.exe.
+    private static readonly (string Prefix, string Process)[] PrefixAliases =
+    {
+        ("OperaSoftware.Opera", "opera"),
+    };
+
     /// <summary>All the names an AUMID could correspond to, most specific first.</summary>
     public static IReadOnlyList<string> Tokens(string? appId)
     {
@@ -28,6 +35,14 @@ internal static class AppMatcher
         if (Aliases.TryGetValue(id, out var alias))
         {
             list.Add(alias);
+        }
+
+        foreach (var (prefix, process) in PrefixAliases)
+        {
+            if (id.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                list.Add(process);
+            }
         }
 
         list.Add(id);
@@ -60,7 +75,7 @@ internal static class AppMatcher
         return list;
     }
 
-    public static bool Matches(string? appId, string processName, string? packageFamilyName)
+    public static bool Matches(string? appId, string processName, string? packageFamilyName, string? exePath = null)
     {
         foreach (var token in Tokens(appId))
         {
@@ -75,7 +90,31 @@ internal static class AppMatcher
             }
         }
 
-        return false;
+        // Packaged (Store) app whose package family could not be read from the process:
+        // fall back to its install folder, "Name_Version_Arch__PublisherId" for family "Name_PublisherId".
+        return IsInPackageFolder(appId, exePath);
+    }
+
+    internal static bool IsInPackageFolder(string? appId, string? exePath)
+    {
+        if (appId is null || exePath is null)
+        {
+            return false;
+        }
+
+        var bang = appId.IndexOf('!');
+        var family = bang > 0 ? appId[..bang] : null;
+        var split = family?.LastIndexOf('_') ?? -1;
+        if (family is null || split <= 0)
+        {
+            return false;
+        }
+
+        var name = family[..split];
+        var publisher = family[(split + 1)..];
+        var folder = Path.GetFileName(Path.GetDirectoryName(exePath)) ?? string.Empty;
+        return folder.StartsWith(name + "_", StringComparison.OrdinalIgnoreCase) &&
+               folder.EndsWith("__" + publisher, StringComparison.OrdinalIgnoreCase);
     }
 }
 
