@@ -13,7 +13,7 @@ namespace FloatingMediaController.Services;
 public sealed record BrowserTabSnapshot(
     string Key,
     int ConnectionId,
-    int TabId,
+    long TabId,
     string Browser,
     string Title,
     string Url,
@@ -258,7 +258,7 @@ public sealed class BrowserBridgeServer : IDisposable
                     break;
 
                 case "tabRemoved":
-                    if (root.TryGetProperty("tabId", out var id) && id.TryGetInt32(out var tabId))
+                    if (root.TryGetProperty("tabId", out var id) && id.TryGetInt64(out var tabId))
                     {
                         connection.RemoveTab(tabId);
                     }
@@ -273,11 +273,11 @@ public sealed class BrowserBridgeServer : IDisposable
         RaiseStateChanged();
     }
 
-    private static TabState? ParseTab(JsonElement element)
+    internal static TabState? ParseTab(JsonElement element)
     {
         if (element.ValueKind != JsonValueKind.Object ||
             !element.TryGetProperty("tabId", out var idElement) ||
-            !idElement.TryGetInt32(out var tabId))
+            !idElement.TryGetInt64(out var tabId))
         {
             return null;
         }
@@ -450,7 +450,7 @@ public sealed class BrowserBridgeServer : IDisposable
 
     // ---------------------------------------------------------------- per-connection state
 
-    private sealed record TabState(int TabId, string Title, string Url, string? FavIconUrl, bool Paused, double Volume, bool Muted);
+    internal sealed record TabState(long TabId, string Title, string Url, string? FavIconUrl, bool Paused, double Volume, bool Muted);
 
     private sealed class BridgeConnection
     {
@@ -512,7 +512,7 @@ public sealed class BrowserBridgeServer : IDisposable
             }
         }
 
-        public void RemoveTab(int tabId)
+        public void RemoveTab(long tabId)
         {
             lock (_gate)
             {

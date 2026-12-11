@@ -69,7 +69,7 @@ public sealed class SessionViewModel : ObservableObject
 
     public int ConnectionId { get; set; }
 
-    public int TabId { get; set; }
+    public long TabId { get; set; }
 
     public IReadOnlyCollection<uint> Pids { get; set; } = Array.Empty<uint>();
 

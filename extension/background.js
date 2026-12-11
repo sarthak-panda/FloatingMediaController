@@ -234,8 +234,12 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   const entry = tabs.get(tabId);
   if (!entry) return;
   if (changeInfo.status === "loading" && changeInfo.url && changeInfo.url !== entry.url) {
-    // Full navigation: the old page's media is gone. Content scripts re-report if needed.
+    // The URL changed. For a full navigation the old page's media is gone, but single-page apps such as
+    // YouTube also change the URL while the same video keeps playing, and their content script only
+    // reports again when the media state changes. So drop the tab, then ask the page to report afresh:
+    // a page that still has media puts it straight back.
     dropTab(tabId);
+    chrome.tabs.sendMessage(tabId, { type: "fmc:cmd", cmd: "report" }).catch(() => {});
     return;
   }
   if (changeInfo.title !== undefined || changeInfo.favIconUrl !== undefined || changeInfo.url !== undefined) {
