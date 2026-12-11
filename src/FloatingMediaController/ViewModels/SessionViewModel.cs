@@ -171,16 +171,17 @@ public sealed class SessionViewModel : ObservableObject
 
     public string DurationText => FormatTime(_durationSeconds);
 
+    // Post text used as a page title (X, Instagram…) can span many lines: rows show it on one.
     public string Title
     {
         get => _title;
-        set => SetProperty(ref _title, value);
+        set => SetProperty(ref _title, TextUtil.OneLine(value));
     }
 
     public string Subtitle
     {
         get => _subtitle;
-        set => SetProperty(ref _subtitle, value);
+        set => SetProperty(ref _subtitle, TextUtil.OneLine(value));
     }
 
     public string Monogram

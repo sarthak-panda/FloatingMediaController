@@ -558,6 +558,16 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
                 continue;
             }
 
+            if (session.IsPlaying && SameMediaAsTab(session, bridge.Tabs) is { } stale)
+            {
+                // Windows says this browser plays what one of its tabs shows as paused: the same media, and the
+                // tab's report is behind (the page swapped its video element, or an old content script). One row,
+                // not two: keep the tab and ask the extension to look at the page again.
+                claimed.UnionWith(matched.Select(a => a.ProcessId));
+                RequestFreshReport(stale);
+                continue;
+            }
+
             if (matched.Count == 0 && audio.Count > 0 && _unmatchedLogged.Add(session.AppId))
             {
                 // Once per app: what we had to match against, so missing volume controls can be diagnosed.
@@ -671,6 +681,26 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         }
 
         return vm;
+    }
+
+    /// <summary>A tab of the session's browser whose title is the session's media, if any.</summary>
+    private static BrowserTabSnapshot? SameMediaAsTab(MediaSessionSnapshot session, IEnumerable<BrowserTabSnapshot> tabs) =>
+        tabs.FirstOrDefault(t => BrowserIdentity.IsCoveredByExtension(session.AppId, new[] { t.Browser }) &&
+                                 TextUtil.SameMedia(t.Title, session.Title));
+
+    private readonly Dictionary<int, DateTime> _refreshRequested = new();
+
+    /// <summary>Asks a tab's extension to rescan its pages and report again (at most every 3 s per extension).</summary>
+    private void RequestFreshReport(BrowserTabSnapshot tab)
+    {
+        var now = DateTime.UtcNow;
+        if (_refreshRequested.TryGetValue(tab.ConnectionId, out var last) && now - last < TimeSpan.FromSeconds(3))
+        {
+            return;
+        }
+
+        _refreshRequested[tab.ConnectionId] = now;
+        _bridge.Send(tab.ConnectionId, new { action = "requestSnapshot" });
     }
 
     private static List<string> BrowsersWith(IEnumerable<BrowserTabSnapshot> tabs) =>

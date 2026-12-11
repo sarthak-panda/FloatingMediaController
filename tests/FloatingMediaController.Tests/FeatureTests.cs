@@ -202,3 +202,23 @@ public class ThemeTests
         Assert.False(s.CloseToTray);
     }
 }
+
+public class TitleTests
+{
+    [Theory]
+    [InlineData("Introducing Decoice 1.0.0\n\nGive it a situation\r\n  and options", "Introducing Decoice 1.0.0 Give it a situation and options")]
+    [InlineData("  tabs\tand   spaces  ", "tabs and spaces")]
+    [InlineData("", "")]
+    public void OneLine_CollapsesWhitespace(string input, string expected) =>
+        Assert.Equal(expected, TextUtil.OneLine(input));
+
+    [Theory]
+    [InlineData("Introducing Decoice 1.0.0, a mo…\n\nGive it", "Introducing Decoice 1.0.0, a mo… Give it", true)]
+    [InlineData("(3) Lo-fi beats to study to - YouTube", "Lo-fi beats to study to", true)]
+    [InlineData("sourav bera on X: \"Introducing Decoice\" / X", "Introducing Decoice", true)]
+    [InlineData("YouTube", "YouTube Music", false)] // too short to count as the same media
+    [InlineData("Song A", "Song B", false)]
+    [InlineData("", "Anything", false)]
+    public void SameMedia(string tab, string media, bool same) =>
+        Assert.Equal(same, TextUtil.SameMedia(tab, media));
+}

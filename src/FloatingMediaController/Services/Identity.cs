@@ -325,6 +325,61 @@ internal static class AppIdentity
 }
 
 /// <summary>What kind of thing a row stands for; decides its controls and how Pause all / Mute all treat it.</summary>
+internal static class TextUtil
+{
+    /// <summary>Collapses line breaks, tabs and runs of spaces into single spaces.</summary>
+    public static string OneLine(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return string.Empty;
+        }
+
+        var sb = new System.Text.StringBuilder(text.Length);
+        var space = false;
+        foreach (var c in text)
+        {
+            if (char.IsWhiteSpace(c) || char.IsControl(c))
+            {
+                space = sb.Length > 0;
+                continue;
+            }
+
+            if (space)
+            {
+                sb.Append(' ');
+                space = false;
+            }
+
+            sb.Append(c);
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Do a browser tab's title and the browser's system media title describe the same media? Exact match after
+    /// normalising, or one contains the other (pages add " - YouTube", "(3) ", "… / X" and the like).
+    /// </summary>
+    public static bool SameMedia(string? tabTitle, string? mediaTitle)
+    {
+        var a = OneLine(tabTitle);
+        var b = OneLine(mediaTitle);
+        if (a.Length == 0 || b.Length == 0)
+        {
+            return false;
+        }
+
+        if (a.Equals(b, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var (shorter, longer) = a.Length <= b.Length ? (a, b) : (b, a);
+        return shorter.Length >= 8 && longer.Contains(shorter, StringComparison.OrdinalIgnoreCase);
+    }
+}
+
 public enum SourceCategory
 {
     /// <summary>Media with controls: system media sessions and browser tabs.</summary>
