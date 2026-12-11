@@ -164,6 +164,8 @@ function toWire(tabId, entry) {
     muted: !!s.muted,
     position: typeof s.position === "number" ? s.position : 0,
     duration: typeof s.duration === "number" ? s.duration : null,
+    canPrevious: !!s.canPrevious,
+    canNext: !!s.canNext,
   };
 }
 
@@ -232,7 +234,20 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => dropTab(tabId));
 
+/** Sleeping tabs (discarded, or frozen by Edge/Chrome) have no running page, so their media is gone. */
+function isAsleep(tab) {
+  return !!(tab && (tab.discarded || tab.frozen));
+}
+
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.discarded === true || changeInfo.frozen === true) {
+    dropTab(tabId);
+    return;
+  }
+  if (changeInfo.discarded === false || changeInfo.frozen === false) {
+    // Woke up: let the page report whatever it is playing now.
+    chrome.tabs.sendMessage(tabId, { type: "fmc:cmd", cmd: "report" }).catch(() => {});
+  }
   const entry = tabs.get(tabId);
   if (!entry) return;
   if (changeInfo.status === "loading" && changeInfo.url && changeInfo.url !== entry.url) {
@@ -297,8 +312,22 @@ chrome.runtime.onStartup.addListener(connect);
 // Wakes the worker periodically so it reconnects after the desktop app starts.
 chrome.alarms.create(RECONNECT_ALARM, { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === RECONNECT_ALARM) connect();
+  if (alarm.name !== RECONNECT_ALARM) return;
+  connect();
+  sweepTabs();
 });
+
+/** Safety net for missed events: forget tabs that were closed or have gone to sleep. */
+async function sweepTabs() {
+  for (const tabId of [...tabs.keys()]) {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (isAsleep(tab)) dropTab(tabId);
+    } catch (_) {
+      dropTab(tabId); // no such tab any more
+    }
+  }
+}
 
 setBadge(false);
 connect();

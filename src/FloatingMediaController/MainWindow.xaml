@@ -79,9 +79,7 @@
                                 IsEnabled="{Binding CanSeek}"
                                 Maximum="{Binding DurationSeconds}"
                                 Value="{Binding PositionSeconds, Mode=TwoWay}"
-                                PreviewMouseLeftButtonDown="Progress_PreviewMouseLeftButtonDown"
-                                PreviewMouseLeftButtonUp="Progress_PreviewMouseLeftButtonUp"
-                                LostMouseCapture="Progress_LostMouseCapture" />
+                                Loaded="Progress_Loaded" />
                     </DockPanel>
 
                     <!-- Mute + volume slider + percentage -->
@@ -136,6 +134,7 @@
         <ContextMenu x:Key="WidgetMenu">
             <MenuItem Header="Always on top" IsCheckable="True" IsChecked="{Binding IsPinned, Mode=TwoWay}" />
             <MenuItem Header="Collapse to pill" IsCheckable="True" IsChecked="{Binding IsCollapsed, Mode=TwoWay}" />
+            <MenuItem Header="Minimize to taskbar" Click="MinimizeToTaskbar_Click" />
             <MenuItem Header="Start with Windows" IsCheckable="True" IsChecked="{Binding StartWithWindows, Mode=TwoWay}" />
             <Separator />
             <MenuItem Header="Pause all" Command="{Binding PauseAllCommand}" />
@@ -167,7 +166,8 @@
                             <Button Style="{StaticResource IconButton}" Command="{Binding PauseAllCommand}" Content="&#xE769;" ToolTip="Pause all" />
                             <Button Style="{StaticResource IconButton}" Command="{Binding MuteAllCommand}" Content="{Binding MuteAllGlyph}" ToolTip="Mute / unmute all" />
                             <Button Style="{StaticResource IconButton}" Command="{Binding TogglePinCommand}" Content="{Binding PinGlyph}" ToolTip="{Binding PinToolTip}" />
-                            <Button Style="{StaticResource IconButton}" Command="{Binding ToggleCollapseCommand}" Content="&#xE70E;" ToolTip="Collapse" />
+                            <Button Style="{StaticResource IconButton}" Command="{Binding ToggleCollapseCommand}" Content="&#xE70E;" ToolTip="Collapse to pill" />
+                            <Button Style="{StaticResource IconButton}" Content="&#xE921;" ToolTip="Minimize to taskbar" Click="MinimizeToTaskbar_Click" />
                             <Button Style="{StaticResource IconButton}" Command="{Binding CloseCommand}" Content="&#xE8BB;" FontSize="10" ToolTip="Close" />
                         </StackPanel>
 
@@ -196,7 +196,7 @@
                     <Border Height="1" Background="{StaticResource DividerBrush}" Margin="12,0,12,2" />
 
                     <!-- Every active session, simultaneously. -->
-                    <ScrollViewer MaxHeight="460" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                    <ScrollViewer Style="{StaticResource OverlayScrollViewer}" MaxHeight="460" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                         <ItemsControl ItemsSource="{Binding Sessions}" ItemTemplate="{StaticResource SessionRowTemplate}" Margin="0,2,0,6" Focusable="False" />
                     </ScrollViewer>
                 </StackPanel>
