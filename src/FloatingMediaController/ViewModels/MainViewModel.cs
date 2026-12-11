@@ -232,11 +232,15 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
             ApplyTab(vm, tab);
         }
 
-        // 2) GSMTC sessions, except browsers already broken out per tab.
+        // 2) GSMTC sessions, except browsers already broken out per tab. A browser counts as covered only
+        //    while the extension actually lists tabs for it, and, if Windows says it is playing, a playing one.
+        //    Otherwise (stale content scripts, Web Audio-only players) the browser's own session stays visible.
+        var withTabs = BrowsersWith(bridge.Tabs);
+        var withPlayingTabs = BrowsersWith(bridge.Tabs.Where(t => !t.Paused));
         var claimed = new HashSet<uint>();
         foreach (var session in media)
         {
-            if (BrowserIdentity.IsCoveredByExtension(session.AppId, bridge.ConnectedBrowsers))
+            if (BrowserIdentity.IsCoveredByExtension(session.AppId, session.IsPlaying ? withPlayingTabs : withTabs))
             {
                 continue;
             }
@@ -294,6 +298,9 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
 
         return vm;
     }
+
+    private static List<string> BrowsersWith(IEnumerable<BrowserTabSnapshot> tabs) =>
+        tabs.Select(t => t.Browser).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
     private static void ApplyTab(SessionViewModel vm, BrowserTabSnapshot tab)
     {
