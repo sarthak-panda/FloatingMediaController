@@ -54,7 +54,7 @@ public sealed class AudioMixerService : IDisposable
                     continue;
                 }
 
-                if (session.Volume.SetMasterVolume(level, ref s_eventContext) >= 0)
+                if (session.Volume.SetLevel(level))
                 {
                     session.Level = level;
                 }
@@ -75,7 +75,7 @@ public sealed class AudioMixerService : IDisposable
         {
             foreach (var session in _sessions.Values)
             {
-                if (processIds.Contains(session.ProcessId) && session.Volume.SetMute(muted, ref s_eventContext) >= 0)
+                if (processIds.Contains(session.ProcessId) && session.Volume.SetMute(muted))
                 {
                     session.Muted = muted;
                 }
@@ -237,7 +237,18 @@ public sealed class AudioMixerService : IDisposable
         }
 
         var key = deviceId + "|" + instance;
-        if (_sessions.ContainsKey(key) || control is not ISimpleAudioVolume volume)
+        if (_sessions.ContainsKey(key))
+        {
+            return;
+        }
+
+        SessionVolume? volume = control switch
+        {
+            ISimpleAudioVolume simple => new SimpleSessionVolume(simple),
+            IChannelAudioVolume channels => new ChannelSessionVolume(channels),
+            _ => null,
+        };
+        if (volume is null)
         {
             return;
         }
@@ -248,8 +259,7 @@ public sealed class AudioMixerService : IDisposable
             return;
         }
 
-        volume.GetMasterVolume(out var level);
-        volume.GetMute(out var muted);
+        var (level, muted) = volume.Read();
 
         var process = ProcessInfoQuery.Query(pid);
         var entry = new SessionEntry(key, deviceId, control, volume, pid, process)
@@ -272,6 +282,16 @@ public sealed class AudioMixerService : IDisposable
             session.Level = level;
             session.Muted = muted;
             QueueNotify();
+        }
+    }
+
+    /// <summary>Someone else changed per-channel volumes: re-read sessions that use them as their volume.</summary>
+    internal void OnChannelVolumeChanged(string key)
+    {
+        if (_sessions.TryGetValue(key, out var session) && session.Volume is ChannelSessionVolume)
+        {
+            var (level, muted) = session.Volume.Read();
+            OnVolumeChanged(key, level, muted);
         }
     }
 
@@ -381,7 +401,7 @@ public sealed class AudioMixerService : IDisposable
 
     private sealed class SessionEntry
     {
-        public SessionEntry(string key, string deviceId, IAudioSessionControl control, ISimpleAudioVolume volume, uint processId, ProcessInfo process)
+        public SessionEntry(string key, string deviceId, IAudioSessionControl control, SessionVolume volume, uint processId, ProcessInfo process)
         {
             Key = key;
             DeviceId = deviceId;
@@ -397,7 +417,7 @@ public sealed class AudioMixerService : IDisposable
 
         public IAudioSessionControl Control { get; }
 
-        public ISimpleAudioVolume Volume { get; }
+        public SessionVolume Volume { get; }
 
         public uint ProcessId { get; }
 
@@ -410,6 +430,115 @@ public sealed class AudioMixerService : IDisposable
         public AudioSessionState State { get; set; }
 
         public SessionEventsSink? Events { get; set; }
+    }
+
+    // ---------------------------------------------------------------- session volume access
+
+    /// <summary>A session's app volume, through whichever interface the session control exposes.</summary>
+    internal abstract class SessionVolume
+    {
+        public abstract (float Level, bool Muted) Read();
+
+        public abstract bool SetLevel(float level);
+
+        public abstract bool SetMute(bool muted);
+    }
+
+    /// <summary>The usual route: the same per-app volume the Windows volume mixer shows.</summary>
+    internal sealed class SimpleSessionVolume(ISimpleAudioVolume volume) : SessionVolume
+    {
+        public override (float Level, bool Muted) Read()
+        {
+            volume.GetMasterVolume(out var level);
+            volume.GetMute(out var muted);
+            return (level, muted);
+        }
+
+        public override bool SetLevel(float level) => volume.SetMasterVolume(level, ref s_eventContext) >= 0;
+
+        public override bool SetMute(bool muted) => volume.SetMute(muted, ref s_eventContext) >= 0;
+    }
+
+    /// <summary>
+    /// Fallback for Windows builds whose session controls refuse ISimpleAudioVolume: scales the session's
+    /// channel volumes (keeping their balance). Channels have no mute flag, so mute is "level 0" and the
+    /// previous level is remembered for unmute.
+    /// </summary>
+    internal sealed class ChannelSessionVolume(IChannelAudioVolume channels) : SessionVolume
+    {
+        private bool _muted;
+        private float _restoreLevel = 1f;
+
+        public override (float Level, bool Muted) Read()
+        {
+            var levels = GetAll();
+            var level = levels.Length == 0 ? 1f : levels.Max();
+            if (_muted && level > 0.001f)
+            {
+                _muted = false; // raised elsewhere since we muted
+            }
+
+            return (_muted ? _restoreLevel : level, _muted);
+        }
+
+        public override bool SetLevel(float level)
+        {
+            if (_muted)
+            {
+                _restoreLevel = level; // applied on unmute, like a muted mixer slider
+                return true;
+            }
+
+            return SetAll(level);
+        }
+
+        public override bool SetMute(bool muted)
+        {
+            if (muted == _muted)
+            {
+                return true;
+            }
+
+            if (muted)
+            {
+                var levels = GetAll();
+                _restoreLevel = levels.Length == 0 ? 1f : Math.Max(levels.Max(), 0.01f);
+                _muted = SetAll(0f);
+                return _muted;
+            }
+
+            _muted = false;
+            return SetAll(_restoreLevel);
+        }
+
+        private float[] GetAll()
+        {
+            if (channels.GetChannelCount(out var count) < 0 || count == 0 || count > 32)
+            {
+                return Array.Empty<float>();
+            }
+
+            var levels = new float[count];
+            return channels.GetAllVolumes(count, levels) >= 0 ? levels : Array.Empty<float>();
+        }
+
+        private bool SetAll(float level)
+        {
+            var current = GetAll();
+            if (current.Length == 0)
+            {
+                return false;
+            }
+
+            var max = current.Max();
+            var target = new float[current.Length];
+            for (var i = 0; i < target.Length; i++)
+            {
+                target[i] = Math.Clamp(max > 0.001f ? current[i] / max * level : level, 0f, 1f);
+            }
+
+            return channels.SetAllVolumes((uint)target.Length, target, ref s_eventContext) >= 0;
+        }
     }
 
     // ---------------------------------------------------------------- COM callback sinks
@@ -442,7 +571,15 @@ public sealed class AudioMixerService : IDisposable
             return 0;
         }
 
-        public int OnChannelVolumeChanged(uint channelCount, IntPtr newChannelVolumeArray, uint changedChannel, ref Guid eventContext) => 0;
+        public int OnChannelVolumeChanged(uint channelCount, IntPtr newChannelVolumeArray, uint changedChannel, ref Guid eventContext)
+        {
+            if (eventContext != s_eventContext)
+            {
+                _owner.Post(() => _owner.OnChannelVolumeChanged(_key));
+            }
+
+            return 0;
+        }
 
         public int OnGroupingParamChanged(ref Guid newGroupingParam, ref Guid eventContext) => 0;
 

@@ -56,6 +56,18 @@ public class BridgeHandshakeTests
     public void OriginPolicy(string origin, bool allowed) =>
         Assert.Equal(allowed, BrowserBridgeServer.IsAllowedOrigin(origin));
 
+    [Fact]
+    public void Matching_OperaGxAndStoreApps()
+    {
+        Assert.True(AppMatcher.Matches("OperaSoftware.OperaGXWebBrowser.1752584845", "opera", null));
+        Assert.True(AppMatcher.Matches(
+            "15571neosonne.Musbox_qxsn2b5e40q52!App", "Musbox", null,
+            @"C:\Program Files\WindowsApps\15571neosonne.Musbox_2.0.2.0_x64__qxsn2b5e40q52\Musbox.exe"));
+        Assert.False(AppMatcher.Matches(
+            "15571neosonne.Musbox_qxsn2b5e40q52!App", "Other", null,
+            @"C:\Program Files\WindowsApps\Someone.Other_1.0.0.0_x64__abcdef\Other.exe"));
+    }
+
     [Theory]
     [InlineData(42L)]
     [InlineData(2100250257L)] // seen from Edge
@@ -69,6 +81,20 @@ public class BridgeHandshakeTests
         Assert.Equal(tabId, tab!.TabId);
         Assert.False(tab.Paused);
         Assert.Equal(0.5, tab.Volume);
+        Assert.Null(tab.Timeline);
+    }
+
+    [Fact]
+    public void ParseTab_ReadsTimeline_AndSkipsLiveStreams()
+    {
+        using var vod = System.Text.Json.JsonDocument.Parse("{\"tabId\":1,\"position\":83.5,\"duration\":225}");
+        var tab = BrowserBridgeServer.ParseTab(vod.RootElement);
+        Assert.NotNull(tab!.Timeline);
+        Assert.Equal(83.5, tab.Timeline!.Position.TotalSeconds);
+        Assert.Equal(225, tab.Timeline.Duration.TotalSeconds);
+
+        using var live = System.Text.Json.JsonDocument.Parse("{\"tabId\":1,\"position\":10,\"duration\":null}");
+        Assert.Null(BrowserBridgeServer.ParseTab(live.RootElement)!.Timeline);
     }
 }
 
@@ -98,6 +124,7 @@ public class BrowserIdentityTests
         Assert.True(BrowserIdentity.IsCoveredByExtension("MSEdge", new[] { "Edge" }));
         Assert.False(BrowserIdentity.IsCoveredByExtension("MSEdge", new[] { "Chrome" }));
         Assert.False(BrowserIdentity.IsCoveredByExtension("308046B0AF4A39CB", new[] { "Chrome", "Edge", "Brave" }));
+        Assert.True(BrowserIdentity.IsCoveredByExtension("OperaSoftware.OperaGXWebBrowser.1752584845", new[] { "Opera" }));
     }
 }
 

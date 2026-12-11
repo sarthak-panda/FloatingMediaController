@@ -162,6 +162,8 @@ function toWire(tabId, entry) {
     paused: !!s.paused,
     volume: typeof s.volume === "number" ? s.volume : 1,
     muted: !!s.muted,
+    position: typeof s.position === "number" ? s.position : 0,
+    duration: typeof s.duration === "number" ? s.duration : null,
   };
 }
 
@@ -252,7 +254,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 
 // ------------------------------------------------------------------ commands from the widget
 
-const COMMANDS = new Set(["togglePlay", "play", "pause", "setVolume", "setMute"]);
+const COMMANDS = new Set(["togglePlay", "play", "pause", "setVolume", "setMute", "seek", "next", "previous"]);
 
 function handleCommand(msg) {
   if (!msg || typeof msg !== "object") return;
@@ -263,7 +265,7 @@ function handleCommand(msg) {
   }
   if (!COMMANDS.has(msg.action) || typeof msg.tabId !== "number") return;
 
-  const payload = { type: "fmc:cmd", cmd: msg.action, volume: msg.volume, muted: msg.muted };
+  const payload = { type: "fmc:cmd", cmd: msg.action, volume: msg.volume, muted: msg.muted, position: msg.position };
   const entry = tabs.get(msg.tabId);
   const primary = entry && primaryFrame(entry);
 

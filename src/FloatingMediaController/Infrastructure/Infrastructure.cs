@@ -111,10 +111,14 @@ public sealed class SettingsService
     }
 }
 
-/// <summary>HKCU Run-key autostart. No admin rights required.</summary>
+/// <summary>
+/// HKCU Run-key autostart (no admin rights). It is the same entry Windows lists under
+/// Settings › Apps › Startup, so a switch flipped there is honoured here and vice versa.
+/// </summary>
 internal static class StartupManager
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string ApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
     private const string ValueName = "FloatingMediaController";
 
     public static bool IsEnabled
@@ -124,7 +128,7 @@ internal static class StartupManager
             try
             {
                 using var key = Registry.CurrentUser.OpenSubKey(RunKey);
-                return key?.GetValue(ValueName) is string;
+                return key?.GetValue(ValueName) is string && !IsDisabledInSettings();
             }
             catch
             {
@@ -141,6 +145,10 @@ internal static class StartupManager
             if (enabled && Environment.ProcessPath is { } exe)
             {
                 key.SetValue(ValueName, $"\"{exe}\"");
+
+                // Clear an "off" switch from Settings › Apps › Startup, or the entry would be skipped.
+                using var approved = Registry.CurrentUser.OpenSubKey(ApprovedKey, writable: true);
+                approved?.DeleteValue(ValueName, throwOnMissingValue: false);
             }
             else
             {
@@ -151,6 +159,32 @@ internal static class StartupManager
         {
             Log.Error(ex, "Autostart toggle failed");
         }
+    }
+
+    /// <summary>Points an existing autostart entry at this copy, so it follows the exe after an update or move.</summary>
+    public static void RefreshPathIfEnabled()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RunKey, writable: true);
+            if (key?.GetValue(ValueName) is string current && Environment.ProcessPath is { } exe &&
+                !string.Equals(current.Trim('"'), exe, StringComparison.OrdinalIgnoreCase))
+            {
+                key.SetValue(ValueName, $"\"{exe}\"");
+                Log.Info($"Autostart now points at {exe}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Autostart path refresh failed");
+        }
+    }
+
+    private static bool IsDisabledInSettings()
+    {
+        // StartupApproved data: first byte even = enabled, odd = turned off by the user.
+        using var approved = Registry.CurrentUser.OpenSubKey(ApprovedKey);
+        return approved?.GetValue(ValueName) is byte[] { Length: > 0 } data && (data[0] & 1) == 1;
     }
 }
 
@@ -347,6 +381,8 @@ internal static class ProcessInfoQuery
 /// <summary>Sends WM_APPCOMMAND media commands to players that have no SMTC integration.</summary>
 internal static class AppCommandSender
 {
+    public const int NextTrack = 11;
+    public const int PreviousTrack = 12;
     public const int PlayPause = 14;
     public const int Play = 46;
     public const int Pause = 47;

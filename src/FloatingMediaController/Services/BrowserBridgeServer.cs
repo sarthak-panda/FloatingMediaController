@@ -20,7 +20,8 @@ public sealed record BrowserTabSnapshot(
     string? FavIconUrl,
     bool Paused,
     double Volume,
-    bool Muted);
+    bool Muted,
+    MediaTimeline? Timeline = null);
 
 public sealed record BridgeState(IReadOnlyList<BrowserTabSnapshot> Tabs, IReadOnlyList<string> ConnectedBrowsers)
 {
@@ -282,7 +283,18 @@ public sealed class BrowserBridgeServer : IDisposable
             return null;
         }
 
-        var volume = element.TryGetProperty("volume", out var v) && v.TryGetDouble(out var d) ? Math.Clamp(d, 0, 1) : 1.0;
+        var volume = element.TryGetProperty("volume", out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var d) ? Math.Clamp(d, 0, 1) : 1.0;
+
+        // Live streams report no finite duration (JSON null): no progress bar for them.
+        MediaTimeline? timeline = null;
+        if (element.TryGetProperty("duration", out var dur) && dur.ValueKind == JsonValueKind.Number &&
+            dur.TryGetDouble(out var seconds) && seconds > 0 && seconds < 7 * 24 * 3600 &&
+            element.TryGetProperty("position", out var pos) && pos.ValueKind == JsonValueKind.Number && pos.TryGetDouble(out var at))
+        {
+            timeline = new MediaTimeline(
+                TimeSpan.FromSeconds(Math.Clamp(at, 0, seconds)), TimeSpan.FromSeconds(seconds), DateTimeOffset.UtcNow, CanSeek: true);
+        }
+
         return new TabState(
             tabId,
             GetString(element, "title") ?? string.Empty,
@@ -290,7 +302,8 @@ public sealed class BrowserBridgeServer : IDisposable
             GetString(element, "favIconUrl"),
             GetBool(element, "paused", true),
             volume,
-            GetBool(element, "muted", false));
+            GetBool(element, "muted", false),
+            timeline);
     }
 
     private static string? GetString(JsonElement element, string name) =>
@@ -330,7 +343,8 @@ public sealed class BrowserBridgeServer : IDisposable
                     tab.FavIconUrl,
                     tab.Paused,
                     tab.Volume,
-                    tab.Muted));
+                    tab.Muted,
+                    tab.Timeline));
             }
         }
 
@@ -450,7 +464,8 @@ public sealed class BrowserBridgeServer : IDisposable
 
     // ---------------------------------------------------------------- per-connection state
 
-    internal sealed record TabState(long TabId, string Title, string Url, string? FavIconUrl, bool Paused, double Volume, bool Muted);
+    internal sealed record TabState(
+        long TabId, string Title, string Url, string? FavIconUrl, bool Paused, double Volume, bool Muted, MediaTimeline? Timeline = null);
 
     private sealed class BridgeConnection
     {

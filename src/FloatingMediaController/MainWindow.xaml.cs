@@ -130,6 +130,45 @@ public partial class MainWindow : Window
         SavePosition();
     }
 
+    /// <summary>The header gear opens the same menu as a right-click (Start with Windows, …).</summary>
+    private void Settings_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement button && FindResource("WidgetMenu") is System.Windows.Controls.ContextMenu menu)
+        {
+            menu.DataContext = DataContext;
+            menu.PlacementTarget = button;
+            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+            menu.IsOpen = true;
+        }
+    }
+
+    // Seeking: hold the position while the bar is pressed or dragged, send it once on release.
+    private void Progress_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: SessionViewModel session })
+        {
+            session.BeginSeek();
+        }
+    }
+
+    private void Progress_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Slider { DataContext: SessionViewModel session } slider)
+        {
+            session.CommitSeek(slider.Value);
+        }
+    }
+
+    private void Progress_LostMouseCapture(object sender, MouseEventArgs e)
+    {
+        // Drag released outside the bar: still commit where the thumb was left.
+        if (sender is System.Windows.Controls.Slider { DataContext: SessionViewModel session } slider &&
+            Mouse.LeftButton == MouseButtonState.Released)
+        {
+            session.CommitSeek(slider.Value);
+        }
+    }
+
     /// <summary>Mouse wheel anywhere over a row nudges that row's volume by 5%.</summary>
     private void Row_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
