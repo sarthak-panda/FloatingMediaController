@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -10,7 +11,10 @@ namespace FloatingMediaController.Tests;
 
 /// <summary>
 /// Drives a stand-in "player" window (off screen, on its own UI thread) the way the widget drives local players.
+/// Not run in parallel with other tests: on a busy CI runner the stand-in window and the first UI Automation
+/// calls could take longer than the commander's lookup budget, which made the button test fail now and then.
 /// </summary>
+[Collection(nameof(PlayerCommanderTests))]
 public class PlayerCommanderTests
 {
     private sealed class FakePlayer : IDisposable
@@ -18,6 +22,7 @@ public class PlayerCommanderTests
         private readonly Thread _thread;
         private readonly ManualResetEventSlim _ready = new();
         private Dispatcher? _dispatcher;
+        private IntPtr _hwnd;
         private int _clicks;
         private int _appCommand = -1;
 
@@ -60,6 +65,7 @@ public class PlayerCommanderTests
                     });
                 };
                 window.Show();
+                _hwnd = new WindowInteropHelper(window).Handle;
                 _dispatcher = Dispatcher.CurrentDispatcher;
                 _ready.Set();
                 Dispatcher.Run();
@@ -67,7 +73,25 @@ public class PlayerCommanderTests
             _thread.SetApartmentState(ApartmentState.STA);
             _thread.IsBackground = true;
             _thread.Start();
-            _ready.Wait(TimeSpan.FromSeconds(10));
+            // Fail loudly instead of sending a command to a window that doesn't exist yet.
+            Assert.True(_ready.Wait(TimeSpan.FromSeconds(60)), "the stand-in player window never appeared");
+
+            // Warm up UI Automation for this window (its first use loads the provider and can take seconds on a cold
+            // runner), so the commander's own 1.5 s lookup budget measures the lookup, not the warm-up.
+            Assert.True(WaitFor(() => buttonName is null || FindByName(buttonName)), "the stand-in player's button is not visible to UI Automation");
+        }
+
+        private bool FindByName(string name)
+        {
+            try
+            {
+                return AutomationElement.FromHandle(_hwnd)
+                    .FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.NameProperty, name)) is not null;
+            }
+            catch (ElementNotAvailableException)
+            {
+                return false;
+            }
         }
 
         public int Clicks => Volatile.Read(ref _clicks);
@@ -81,7 +105,7 @@ public class PlayerCommanderTests
 
     private static bool WaitFor(Func<bool> condition)
     {
-        var until = DateTime.UtcNow.AddSeconds(8);
+        var until = DateTime.UtcNow.AddSeconds(15);
         while (DateTime.UtcNow < until)
         {
             if (condition())
@@ -124,4 +148,9 @@ public class PlayerCommanderTests
         Assert.DoesNotContain("Play", PlayerCommander.NamesFor(AppCommandSender.Pause));
         Assert.Empty(PlayerCommander.NamesFor(12345));
     }
+}
+
+[CollectionDefinition(nameof(PlayerCommanderTests), DisableParallelization = true)]
+public class PlayerCommanderTestsCollection
+{
 }
