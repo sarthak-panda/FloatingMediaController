@@ -81,14 +81,15 @@ internal static class IconService
         return result;
     }
 
-    public static ImageSource? FromUrl(string? url)
+    /// <summary>Favicons (32 px) and artwork (larger) from http(s) or inline data: URLs.</summary>
+    public static ImageSource? FromUrl(string? url, int decodeWidth = 32)
     {
         if (string.IsNullOrWhiteSpace(url))
         {
             return null;
         }
 
-        var key = "url:" + url;
+        var key = "url" + decodeWidth + ":" + url;
         if (Cache.TryGetValue(key, out var cached))
         {
             return cached;
@@ -102,7 +103,7 @@ internal static class IconService
                 var marker = url.IndexOf(";base64,", StringComparison.OrdinalIgnoreCase);
                 if (marker > 0 && !url.Contains("svg", StringComparison.OrdinalIgnoreCase))
                 {
-                    result = FromBytes(Convert.FromBase64String(url[(marker + 8)..]), 32);
+                    result = FromBytes(Convert.FromBase64String(url[(marker + 8)..]), decodeWidth);
                 }
             }
             else if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp) &&
@@ -112,7 +113,7 @@ internal static class IconService
                 var bitmap = new BitmapImage();
                 bitmap.BeginInit();
                 bitmap.UriSource = uri;
-                bitmap.DecodePixelWidth = 32;
+                bitmap.DecodePixelWidth = decodeWidth;
                 bitmap.CacheOption = BitmapCacheOption.OnLoad;
                 bitmap.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
                 bitmap.EndInit();

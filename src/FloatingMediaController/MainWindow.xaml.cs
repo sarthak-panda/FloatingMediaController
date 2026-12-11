@@ -1,5 +1,8 @@
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Threading;
 using System.Windows.Interop;
 using FloatingMediaController.Infrastructure;
 using FloatingMediaController.Interop;
@@ -30,12 +33,24 @@ public partial class MainWindow : Window
         }
 
         DataContext = viewModel;
+        if (_acrylic)
+        {
+            ThemeService.Applied += OnThemeApplied;
+            Closed += (_, _) => ThemeService.Applied -= OnThemeApplied;
+        }
+
         SourceInitialized += OnSourceInitialized;
         StateChanged += OnStateChanged;
         Closing += (_, _) => SavePosition();
     }
 
     /// <summary>The widget normally has no taskbar button; while minimized it gets one so it can be restored.</summary>
+    /// <summary>
+    /// Gives the widget a taskbar button (while minimized) or takes it away again, through the shell's taskbar
+    /// list. Not through <see cref="Window.ShowInTaskbar"/>, nor by hiding and re-showing the window so the
+    /// taskbar notices a style change: WPF applies both by hiding and re-showing the window a moment later,
+    /// which raced the minimize and left the widget back on screen, or hidden with no button at all.
+    /// </summary>
     private void SetTaskbarButton(bool visible)
     {
         var style = NativeMethods.GetExStyle(_hwnd);
@@ -43,22 +58,108 @@ public partial class MainWindow : Window
             ? (style & ~NativeMethods.WS_EX_TOOLWINDOW) | NativeMethods.WS_EX_APPWINDOW
             : (style | NativeMethods.WS_EX_TOOLWINDOW) & ~NativeMethods.WS_EX_APPWINDOW;
         NativeMethods.SetExStyle(_hwnd, style);
-        ShowInTaskbar = visible;
+        Taskbar.Set(_hwnd, visible);
+        _inTaskbar = visible;
     }
 
-    private void MinimizeToTaskbar_Click(object sender, RoutedEventArgs e)
+    private bool _inTaskbar;
+
+    private void MinimizeToTaskbar_Click(object sender, RoutedEventArgs e) => MinimizeToTaskbar();
+
+    /// <summary>Minimizes to a taskbar button (the widget normally has none); clicking it restores the widget.</summary>
+    public void MinimizeToTaskbar()
     {
+        if (_hwnd == IntPtr.Zero || NativeMethods.IsIconic(_hwnd))
+        {
+            return;
+        }
+
         SavePosition();
         SetTaskbarButton(true);
         WindowState = WindowState.Minimized;
     }
 
+    /// <summary>Minimized, by the window's real state (WPF's <see cref="Window.WindowState"/> can lag behind it).</summary>
+    public bool IsMinimized => _hwnd != IntPtr.Zero ? NativeMethods.IsIconic(_hwnd) : WindowState == WindowState.Minimized;
+
+    /// <summary>Brings the widget back from the taskbar, the notification area or wherever it was hidden.</summary>
+    public void Restore()
+    {
+        Show();
+        if (_hwnd != IntPtr.Zero && NativeMethods.IsIconic(_hwnd))
+        {
+            NativeMethods.ShowWindow(_hwnd, NativeMethods.SW_RESTORE);
+        }
+
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
+
+        if (_inTaskbar)
+        {
+            LeaveTaskbarSoon();
+        }
+
+        Activate();
+    }
+
+    /// <summary>Drops the taskbar button again once the window has finished restoring.</summary>
+    private void LeaveTaskbarSoon()
+    {
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            if (!_inTaskbar || IsMinimized)
+            {
+                return;
+            }
+
+            SetTaskbarButton(false);
+        });
+    }
+
+    /// <summary>
+    /// Briefly pulses an accent glow around the widget and raises it above other windows without taking focus:
+    /// "here it is", for when the hotkey is pressed while the widget is already on screen (e.g. collapsed to its pill).
+    /// </summary>
+    public void Glow()
+    {
+        var accent = ThemeService.Current.Accent;
+        foreach (var shadow in new[] { PanelGlowShadow, PillGlowShadow })
+        {
+            shadow.Color = accent;
+        }
+
+        if (_hwnd != IntPtr.Zero && !_viewModel.IsPinned)
+        {
+            // Bring it up without activating, then let it fall back into the normal z-order.
+            NativeMethods.SetWindowPos(_hwnd, new IntPtr(-1), 0, 0, 0, 0, NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOACTIVATE);
+            NativeMethods.SetWindowPos(_hwnd, new IntPtr(-2), 0, 0, 0, 0, NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOACTIVATE);
+        }
+
+        var pulse = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(1400), FillBehavior = FillBehavior.Stop };
+        pulse.KeyFrames.Add(new EasingDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(180))));
+        pulse.KeyFrames.Add(new EasingDoubleKeyFrame(0.25, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(520))));
+        pulse.KeyFrames.Add(new EasingDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(760))));
+        pulse.KeyFrames.Add(new EasingDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(1400))));
+        PanelGlow.BeginAnimation(OpacityProperty, pulse);
+        PillGlow.BeginAnimation(OpacityProperty, pulse);
+    }
+
+    private void OnThemeApplied(ThemeDefinition theme)
+    {
+        if (_hwnd != IntPtr.Zero)
+        {
+            Backdrop.SetDarkMode(_hwnd, !theme.IsLight);
+        }
+    }
+
     private void OnStateChanged(object? sender, EventArgs e)
     {
-        if (WindowState == WindowState.Normal && ShowInTaskbar)
+        if (WindowState == WindowState.Normal && _inTaskbar)
         {
-            SetTaskbarButton(false); // restored from the taskbar: back to a plain widget
-            Activate();
+            // Restored from the taskbar button: back to a plain widget with no button.
+            LeaveTaskbarSoon();
         }
     }
 
@@ -80,13 +181,16 @@ public partial class MainWindow : Window
         });
 
         RootGrid.Margin = new Thickness(0);
-        var tint = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x55, 0x18, 0x18, 0x1B));
-        tint.Freeze();
         foreach (var plate in new[] { PanelPlate, PillPlate })
         {
             plate.Effect = null;
-            plate.Background = tint;
+            plate.SetResourceReference(System.Windows.Controls.Border.BackgroundProperty, "AcrylicTintBrush"); // follows the theme
             plate.CornerRadius = new CornerRadius(0);
+        }
+
+        foreach (var glow in new[] { PanelGlow, PillGlow })
+        {
+            glow.CornerRadius = new CornerRadius(0);
         }
 
         foreach (var frame in new[] { PanelFrame, PillFrame })
@@ -204,17 +308,8 @@ public partial class MainWindow : Window
         SavePosition();
     }
 
-    /// <summary>The header gear opens the same menu as a right-click (Start with Windows, …).</summary>
-    private void Settings_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is FrameworkElement button && FindResource("WidgetMenu") is System.Windows.Controls.ContextMenu menu)
-        {
-            menu.DataContext = DataContext;
-            menu.PlacementTarget = button;
-            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
-            menu.IsOpen = true;
-        }
-    }
+    /// <summary>The header gear opens the settings panel (right-click still opens the quick menu).</summary>
+    private void Settings_Click(object sender, RoutedEventArgs e) => _viewModel.OpenSettingsCommand.Execute(null);
 
     // Seeking: hold the position while the bar is pressed or dragged, send it once on release.
     // Slider (IsMoveToPointEnabled) marks a click on the track as handled in its own class handler,

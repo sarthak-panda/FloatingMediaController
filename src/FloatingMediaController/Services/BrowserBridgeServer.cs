@@ -24,7 +24,9 @@ public sealed record BrowserTabSnapshot(
     MediaTimeline? Timeline = null,
     bool CanPrevious = true,
     bool CanNext = true,
-    TabSleep Sleep = TabSleep.Awake);
+    TabSleep Sleep = TabSleep.Awake,
+    string? Artwork = null,
+    bool IsCall = false);
 
 /// <summary>A tab the browser put to sleep (frozen or discarded) is kept listed; a command wakes it.</summary>
 public enum TabSleep
@@ -346,7 +348,31 @@ public sealed class BrowserBridgeServer : IDisposable
             // Extensions before 1.2 do not report these; keep their buttons enabled.
             GetBool(element, "canPrevious", true),
             GetBool(element, "canNext", true),
-            GetBool(element, "waking", false) ? TabSleep.Waking : GetBool(element, "asleep", false) ? TabSleep.Asleep : TabSleep.Awake);
+            GetBool(element, "waking", false) ? TabSleep.Waking : GetBool(element, "asleep", false) ? TabSleep.Asleep : TabSleep.Awake,
+            ImageUrl(GetString(element, "artwork")),
+            string.Equals(GetString(element, "kind"), "call", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Artwork the widget may load itself: https/http URLs, or small inline (data:) raster images.
+    /// Anything else (blob:, javascript:, oversized data) is dropped.
+    /// </summary>
+    internal static string? ImageUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            return null;
+        }
+
+        if (url.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+        {
+            return url.Length <= 512 * 1024 && !url.StartsWith("data:image/svg", StringComparison.OrdinalIgnoreCase) ? url : null;
+        }
+
+        return url.Length <= 2048 && Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+               (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp)
+            ? url
+            : null;
     }
 
     /// <summary>
@@ -439,7 +465,9 @@ public sealed class BrowserBridgeServer : IDisposable
                     tab.Timeline,
                     tab.CanPrevious,
                     tab.CanNext,
-                    tab.Sleep));
+                    tab.Sleep,
+                    tab.Artwork,
+                    tab.IsCall));
             }
         }
 
@@ -561,7 +589,7 @@ public sealed class BrowserBridgeServer : IDisposable
 
     internal sealed record TabState(
         long TabId, string Title, string Url, string? FavIconUrl, bool Paused, double Volume, bool Muted, MediaTimeline? Timeline = null,
-        bool CanPrevious = true, bool CanNext = true, TabSleep Sleep = TabSleep.Awake);
+        bool CanPrevious = true, bool CanNext = true, TabSleep Sleep = TabSleep.Awake, string? Artwork = null, bool IsCall = false);
 
     private sealed class BridgeConnection
     {

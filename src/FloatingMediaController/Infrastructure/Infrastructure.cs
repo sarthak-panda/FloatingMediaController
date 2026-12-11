@@ -62,6 +62,27 @@ public sealed class AppSettings
 
     /// <summary>Real DWM acrylic behind the widget (Windows 11 22H2+) instead of the translucent tint.</summary>
     public bool AcrylicBackdrop { get; set; }
+
+    /// <summary>Colour theme name (see <see cref="ThemeService.All"/>).</summary>
+    public string Theme { get; set; } = ThemeService.DefaultTheme;
+
+    /// <summary>Opacity of the whole widget, 0.3–1.</summary>
+    public double Opacity { get; set; } = 1.0;
+
+    /// <summary>Show album art / video thumbnails; when off, rows show the source's own icon (site or app).</summary>
+    public bool ShowThumbnails { get; set; } = true;
+
+    /// <summary>
+    /// Also list apps that play audio without media controls: WSL and virtual machines, call apps (Teams, Zoom,
+    /// Discord…) and anything else, while they are actually making sound.
+    /// </summary>
+    public bool ShowOtherApps { get; set; } = true;
+
+    /// <summary>Global shortcut ("Ctrl+Alt+M"); empty for none.</summary>
+    public string Hotkey { get; set; } = FloatingMediaController.Infrastructure.Hotkey.Default;
+
+    /// <summary>The close button hides the widget to the notification area instead of exiting.</summary>
+    public bool CloseToTray { get; set; }
 }
 
 public sealed class SettingsService
@@ -95,21 +116,43 @@ public sealed class SettingsService
             service.Current.BridgePort = 47321;
         }
 
+        if (double.IsNaN(service.Current.Opacity) || service.Current.Opacity is < 0.3 or > 1)
+        {
+            service.Current.Opacity = Math.Clamp(double.IsNaN(service.Current.Opacity) ? 1 : service.Current.Opacity, 0.3, 1);
+        }
+
+        service.Current.Theme = ThemeService.Find(service.Current.Theme).Name;
+        service.Current.Hotkey ??= string.Empty;
+
         return service;
     }
 
+    private Timer? _saveTimer;
+
+    /// <summary>Saves shortly after the last call: for values that change continuously (a slider being dragged).</summary>
+    public void SaveSoon()
+    {
+        _saveTimer ??= new Timer(_ => Save());
+        _saveTimer.Change(400, Timeout.Infinite);
+    }
+
+    private readonly object _saveGate = new();
+
     public void Save()
     {
-        try
+        lock (_saveGate)
         {
-            Directory.CreateDirectory(DataDirectory);
-            var temp = FilePath + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(Current, JsonOptions));
-            File.Move(temp, FilePath, overwrite: true);
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "Settings save failed");
+            try
+            {
+                Directory.CreateDirectory(DataDirectory);
+                var temp = FilePath + ".tmp";
+                File.WriteAllText(temp, JsonSerializer.Serialize(Current, JsonOptions));
+                File.Move(temp, FilePath, overwrite: true);
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Settings save failed");
+            }
         }
     }
 }
