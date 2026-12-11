@@ -30,6 +30,8 @@ A lightweight, always-on-top **floating desktop widget for Windows 10/11** that 
 | Individual browser tabs (Chrome, Edge, Brave, Opera, Vivaldi **and Firefox**, with the companion extension) | A content script follows `<video>`/`<audio>` events. A small page-world hook also reports media the page cannot see by itself: `new Audio()` that is never attached, and media inside **closed** shadow roots. Reports go over `ws://127.0.0.1:47321`. | `play()` / `pause()` · the site's own previous/next control (greyed out when the page has none, e.g. YouTube outside a playlist) · `currentTime` | YouTube is driven through its own player API, so its saved volume and UI stay in step. Other sites use `el.volume`, falling back to a Web Audio `GainNode` when allowed, or to holding the level against page resets for cross-origin media. The chosen level is re-applied to every new track. |
 | Local players with no system media controls (VLC 3, MPC-HC/BE, classic WMP, PotPlayer, foobar2000, AIMP…) | WASAPI session of a known player process | The player's own on-screen button through UI Automation, otherwise `WM_APPCOMMAND` to each of its windows | Core Audio session volume |
 
+**Sleeping tabs.** Browsers freeze or discard background tabs to save memory: Edge's *sleeping tabs*, Chrome's Memory Saver and tab freezing. A sleeping page runs no script, so its media cannot play. Meanwhile the browser's own system media entry can still claim to be "playing" while making no sound. The extension notices sleep three ways: the page's Page Lifecycle `freeze` event, the tab's `frozen`/`discarded` flags, and, failing both, a page that does not acknowledge a command within 1.5 s. The tab then stays in the widget as **"sleeping tab"**, paused, and the browser's own entry stays hidden. Volume and mute changes are remembered without waking it. **Play, Next/Previous or a seek wakes it**: the tab is reloaded in the background (it is not brought to the front), and its volume, mute and position are restored before the command runs. A tab that never comes back with media within 30 s is removed.
+
 Why the extension? Windows puts *all* tabs of a browser into one audio session (`chrome.exe`), so the OS can't set volume per tab. With the extension connected, the browser's single system-media row is replaced by one row per playing tab. Without it, the widget falls back to that system-media row and per-app volume.
 
 Volume uses `ISimpleAudioVolume` and is two-way synced with the Windows Volume Mixer. Some Windows builds no longer hand that interface out (`E_NOINTERFACE`). On those, the widget scales the session's channel volumes through `IChannelAudioVolume`, keeping the balance, and emulates mute. The level you chose is re-applied when a player opens a fresh audio session for its next track.
@@ -150,7 +152,8 @@ Extension → widget (JSON text frames):
 { "type": "tabRemoved", "tabId": 123 }
 { "type": "ping" }
 // Tab = { tabId, frameId, title, artist, url, favIconUrl, paused, volume (0–1), muted,
-//         position (s), duration (s, null for live), canPrevious, canNext }
+//         position (s), duration (s, null for live), canPrevious, canNext,
+//         asleep (frozen/discarded, paused until woken), waking (being reloaded to run a command) }
 ```
 
 Widget → extension:
@@ -181,6 +184,13 @@ Widget → extension:
   - 5,000 commands arrive in order. An extension that stops reading hits the queue bound instead of growing memory.
   - The connection and tab limits hold.
 - **UI Automation tests** (`PlayerCommanderTests`): a stand-in player window gets its own button clicked, or `WM_APPCOMMAND` when it has none.
+
+**Sleeping tabs** were tested in headless Edge driven over the DevTools protocol. Each case started with a playing tab, paused at about 4 s, then put it to sleep:
+- frozen (the `freeze` event fires, as with Edge sleeping tabs)
+- discarded (Edge gave it a new tab id)
+- stopped in the debugger, so there was no event and no flag at all
+
+In every case, a volume change while asleep was kept without waking the tab. Play then woke it in about a second, at the same position and the new volume.
 
 The extension was also exercised in **headless Edge and Firefox** against a fake bridge, with these cases:
 - detached `new Audio()`
@@ -231,6 +241,7 @@ The tag (without the `v`) becomes the assembly version. Dependabot keeps actions
 These are platform limits rather than gaps in the widget:
 
 - **Pure Web Audio playback has no media element.** Some games and DAWs play through `AudioBufferSourceNode` or `OscillatorNode` with no `<audio>`/`<video>` at all, so there is nothing per-tab to control. Such tabs fall back to the browser's own system-media row and per-app volume.
+- **Waking a sleeping tab reloads it.** Page state other than the media position is lost, as when the browser restores a discarded tab. If the browser's autoplay policy blocks sound on that site, the tab wakes but stays paused: press play once more, or click in the tab. Sites you play media on regularly, such as YouTube, are allowed to autoplay.
 - **Already-open tabs at install time.** In tabs open before the extension was installed or updated, closed shadow roots created earlier, and `new Audio()` started earlier, are found once they next play. Reload the tab to be sure.
 - **Firefox signing.** Release Firefox only keeps signed add-ons installed. See [Firefox](#firefox-128-or-later) for signing it for yourself.
 - **Pages that keep resetting volume.** For cross-origin media the widget re-applies your level whenever the page resets it, but only up to six times in three seconds. After that the page's level is shown, so the two never loop. Same-origin, `blob:` and CORS media use a Web Audio gain instead, which pages can't override. Cross-origin media can't use it, because browsers silence such audio when it's routed through Web Audio.

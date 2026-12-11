@@ -311,8 +311,10 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         // 2) GSMTC sessions, except browsers already broken out per tab. A browser counts as covered only
         //    while the extension actually lists tabs for it, and, if Windows says it is playing, a playing one.
         //    Otherwise (stale content scripts, Web Audio-only players) the browser's own session stays visible.
+        //    A sleeping tab counts as playing too: the browser keeps its system session, which may still claim to
+        //    play (or start "playing" when pressed) although the frozen page makes no sound. The tab row wakes it.
         var withTabs = BrowsersWith(bridge.Tabs);
-        var withPlayingTabs = BrowsersWith(bridge.Tabs.Where(t => !t.Paused));
+        var withPlayingTabs = BrowsersWith(bridge.Tabs.Where(t => !t.Paused || t.Sleep != TabSleep.Awake));
         var claimed = new HashSet<uint>();
         foreach (var session in media)
         {
@@ -398,7 +400,12 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         vm.ConnectionId = tab.ConnectionId;
         vm.TabId = tab.TabId;
         vm.Title = string.IsNullOrWhiteSpace(tab.Title) ? site : tab.Title;
-        vm.Subtitle = $"{site} • {tab.Browser}";
+        vm.Subtitle = tab.Sleep switch
+        {
+            TabSleep.Asleep => $"{site} • {tab.Browser} • sleeping tab",
+            TabSleep.Waking => $"{site} • {tab.Browser} • waking…",
+            _ => $"{site} • {tab.Browser}",
+        };
         vm.Monogram = Monogram(site);
         vm.CanPlayPause = true;
         vm.HasVolume = true;

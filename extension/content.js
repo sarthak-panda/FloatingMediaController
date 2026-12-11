@@ -491,8 +491,51 @@
     if (button) button.click();
   }
 
-  function onCommand(msg) {
+  /**
+   * After the background woke this tab (it was asleep), carries out what the user asked for meanwhile:
+   * level changes, the place in the media, then play / pause or a skip.
+   */
+  function restore(el, msg) {
+    if (!el) return;
+    if (Number.isFinite(Number(msg.volume)) && msg.volume !== null) {
+      const volume = Math.min(1, Math.max(0, Number(msg.volume)));
+      saveWanted({ volume });
+      setVolume(el, volume);
+    }
+    if (typeof msg.muted === "boolean") {
+      saveWanted({ muted: msg.muted });
+      setMuted(el, msg.muted);
+    }
+    const go = () => {
+      if (msg.skip === "next" || msg.skip === "previous") {
+        // Site players draw their previous/next buttons a moment after the page loads.
+        setTimeout(() => {
+          skip(msg.skip);
+          scheduleReport();
+        }, 1500);
+        return;
+      }
+      const at = Number(msg.position);
+      if (msg.position !== null && Number.isFinite(at) && at > 1 && Number.isFinite(el.duration) && at < el.duration - 1 &&
+          Math.abs(el.currentTime - at) > 2) {
+        el.currentTime = at;
+      }
+      if (msg.play === true) safePlay(el);
+      else if (msg.play === false && !el.paused) el.pause();
+      scheduleReport();
+    };
+    if (el.readyState >= 1) go();
+    else el.addEventListener("loadedmetadata", go, { once: true });
+  }
+
+  function onCommand(msg, _sender, sendResponse) {
     if (!msg || msg.type !== "fmc:cmd") return;
+    // Acknowledge at once: the background treats a page that never answers as asleep and wakes it.
+    try {
+      if (typeof sendResponse === "function") sendResponse({ ok: true });
+    } catch (_) {
+      /* ignore */
+    }
     if (msg.cmd === "report") {
       scan(document);
       lastReport = "";
@@ -538,6 +581,9 @@
           setMuted(el, !!msg.muted);
         }
         break;
+      case "restore":
+        restore(el, msg);
+        break;
       default:
         return;
     }
@@ -553,6 +599,8 @@
     reportTimer = 0;
     if (window.__fmcBridgeShutdown === shutdown) window.__fmcBridgeShutdown = undefined;
     MEDIA_EVENTS.forEach((type) => document.removeEventListener(type, onMediaEvent, true));
+    document.removeEventListener("freeze", onFreeze);
+    document.removeEventListener("resume", onResume);
     document.removeEventListener("__fmc_media", onAnnounce, true);
     document.removeEventListener("__fmc_media_detached", onAnnounce, true);
     document.removeEventListener("__fmc_closed_root", onClosedRoot, true);
@@ -566,8 +614,28 @@
 
   window.__fmcBridgeShutdown = shutdown;
 
+  // Page Lifecycle: the browser is about to freeze this page (Edge sleeping tabs, Chrome's tab freezing).
+  // A frozen page runs no script, so it can neither play nor answer commands: say so while we still can.
+  function onFreeze() {
+    if (!alive || !lastReport || lastReport === JSON.stringify({ hasMedia: false })) return;
+    try {
+      const p = chrome.runtime.sendMessage({ type: "fmc:asleep" });
+      if (p && p.catch) p.catch(() => {});
+    } catch (_) {
+      /* ignore */
+    }
+  }
+
+  function onResume() {
+    if (!alive) return;
+    lastReport = "";
+    report(true);
+  }
+
   // Media events don't bubble, but they do pass through the capture phase on document.
   MEDIA_EVENTS.forEach((type) => document.addEventListener(type, onMediaEvent, true));
+  document.addEventListener("freeze", onFreeze);
+  document.addEventListener("resume", onResume);
   document.addEventListener("__fmc_media", onAnnounce, true);
   document.addEventListener("__fmc_media_detached", onAnnounce, true);
   document.addEventListener("__fmc_closed_root", onClosedRoot, true);
