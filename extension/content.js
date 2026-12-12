@@ -28,6 +28,7 @@
   let primary = null;
   let reportTimer = 0;
   let lastReport = "";
+  let lastSkip = ""; // previous/next availability in the last report; empty while no media is reported
   let alive = true;
 
   // ---------------------------------------------------------------- discovery
@@ -267,6 +268,7 @@
     const serialized = JSON.stringify(state);
     if (!force && serialized === lastReport) return;
     lastReport = serialized;
+    lastSkip = state.hasMedia ? `${state.canPrevious}|${state.canNext}` : "";
     try {
       const p = chrome.runtime.sendMessage({ type: "fmc:state", state });
       if (p && p.catch) p.catch(() => {});
@@ -275,6 +277,13 @@
       shutdown();
     }
   }
+
+  // Players enable and disable their previous/next buttons without any media event (YouTube enables "previous"
+  // a few seconds into a playlist's first track), so look again now and then while media is listed.
+  const skipTimer = setInterval(() => {
+    if (!alive || !lastSkip) return;
+    if (`${!!findSkipButton("previous")}|${!!findSkipButton("next")}` !== lastSkip) scheduleReport();
+  }, 1500);
 
   function scheduleReport() {
     if (reportTimer) return;
@@ -536,9 +545,10 @@
   /** Is this player control usable right now? (Used both to click it and to report whether skipping is possible.) */
   function isUsable(button, generic) {
     if (!button || button.disabled || button.getAttribute("aria-disabled") === "true") return false;
-    // YouTube's skip controls are links: they carry the target video's URL only when there is one
-    // (the previous button has none outside a playlist), and may sit hidden in the layout.
-    if (button.tagName === "A") return !!button.getAttribute("href");
+    // YouTube's skip controls are links and may sit hidden in the layout. The target URL alone doesn't tell:
+    // a few seconds into a playlist track "previous" restarts it, so the link is gone but the button works and
+    // says aria-disabled="false". Outside a playlist it says "true" (handled above).
+    if (button.tagName === "A") return !!button.getAttribute("href") || button.getAttribute("aria-disabled") === "false";
     // Generic aria-label matches must at least be on screen.
     return !generic || button.offsetParent !== null;
   }
@@ -667,6 +677,7 @@
   function shutdown() {
     if (!alive) return [];
     alive = false;
+    clearInterval(skipTimer);
     clearTimeout(reportTimer);
     reportTimer = 0;
     if (window.__fmcBridgeShutdown === shutdown) window.__fmcBridgeShutdown = undefined;
