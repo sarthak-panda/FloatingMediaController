@@ -71,8 +71,8 @@ extension/                        companion extension (Manifest V3)
 ## Requirements
 
 - Windows 10 version 2004 (build 19041) or later, or Windows 11. x64 or ARM64.
-- To build: [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0).
-- To run the framework-dependent build: [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0). The `win-x64-standalone` download needs nothing.
+- To build: [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
+- To run the framework-dependent build: [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0). The `win-x64-standalone` download needs nothing.
 - No admin rights, ever. The app runs `asInvoker`, the bridge binds `127.0.0.1` with a raw socket (no http.sys URL ACL), and autostart uses `HKCU\…\Run`.
 
 ## Build and run
@@ -347,7 +347,7 @@ Any other site uses the generic path: play/pause, seek, volume and mute need no 
 
 ### What needs regular attention
 
-- **.NET version. Due now:** .NET 8 reached end of support on 10 November 2026 and gets no more security fixes. Moving to .NET 10 (LTS, supported until 14 November 2028) is the next maintenance task. The `win-x64-standalone` build carries its own copy of .NET, so it only gets runtime fixes through a new release.
+- **.NET version:** the app uses .NET 10 (LTS), supported until 14 November 2028. Move to a newer LTS version before then. The `win-x64-standalone` build carries its own copy of .NET, so it only gets runtime fixes through a new release.
 - **YouTube, after a redesign:** check volume, previous/next in a Mix, and a restored background tab. Most site-specific fixes so far were for YouTube.
 - **Extension updates:** an unpacked extension doesn't update itself. Replace the files, reload the extension, then reload tabs that were already open.
 - **Firefox:** each new extension version has to be signed again to stay installed in release Firefox.
