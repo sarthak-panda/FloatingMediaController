@@ -183,7 +183,7 @@ Set `"BridgePort"` in `settings.json` and the `PORT` constant at the top of `ext
 Extension → widget (JSON text frames):
 
 ```jsonc
-{ "type": "hello", "browser": "Chrome", "version": "1.4.0" }
+{ "type": "hello", "browser": "Chrome", "version": "1.5.0" }
 { "type": "snapshot", "tabs": [ Tab, … ] }
 { "type": "tab", "tab": Tab }
 { "type": "tabRemoved", "tabId": 123 }
@@ -232,7 +232,7 @@ Widget → extension:
 - Settings: theme, opacity, artwork and shortcut changed in `settings.json` were applied after a restart. A theme picked in the panel applied live to every element and was saved. 60 % opacity measured as 57 % brightness against black.
 - Sources: Media Player, legacy Windows Media Player, WSL (`paplay` through WSLg), a stand-in `Zoom.exe` and a generic app each got the expected row; *Pause all* left the call and the generic app alone.
 
-**Real sites** were tested in headless Edge, Chrome and Brave with the extension and a fake bridge: see [Compatibility](#compatibility).
+**Real sites** were tested in headless Chrome, Edge and Brave with the extension and a fake bridge, checking the page's own player after every command: see [Websites](#websites). This is run by hand, not in CI, so the results are a snapshot of December 2026.
 
 **Sleeping tabs** were tested in headless Edge driven over the DevTools protocol. Each case started with a playing tab, paused at about 4 s, then put it to sleep:
 - frozen (the `freeze` event fires, as with Edge sleeping tabs)
@@ -287,23 +287,70 @@ The tag (without the `v`) becomes the assembly version. Dependabot keeps actions
 
 ## Compatibility
 
-Tested on Windows 11 (December 2026) with extension 1.4.0. *Verified* means exercised end-to-end here, by automation or by hand; *expected* means it relies on the same mechanism as a verified case but couldn't be run here.
+Tested on Windows 11 (December 2026) with extension 1.5.0 (desktop sources and call audio: 1.4.0). *Verified* means exercised end-to-end here, by automation or by hand; *expected* means it relies on the same mechanism as a verified case but couldn't be run here.
 
 | Browser | Status |
 |---|---|
 | Edge 158 | verified: real sites below, local test pages, sleeping tabs |
 | Chrome 158 | verified: real sites below (branded Chrome no longer accepts `--load-extension`; tests load it through DevTools) |
 | Brave 159 | verified: real sites below |
-| Firefox 128+ | verified: local test pages (play/pause/seek/volume/mute, detached and closed media). Site icons come from the tab (Firefox has no favicon API); SVG icons are rasterised. |
+| Firefox 128+ | verified: local test pages (play/pause/seek/volume/mute, detached and closed media). The real sites below were **not** run in Firefox. Site icons come from the tab (Firefox has no favicon API); SVG icons are rasterised. |
 | Opera / Opera GX, Vivaldi | expected (Chromium, same extension); Opera GX used daily during development |
 
-| Site | Status |
+### Websites
+
+Every site below was opened in headless Chrome, Edge and Brave, media was started, and the widget's commands were sent to it. Each result was read **from the page's own player**, not from what the extension reported: did it really pause, is its volume really 30 %, is it still 30 % eight seconds later and after *Next*, did it really jump. One row per tab and removal on close were checked too.
+
+✅ works · ➖ the page offers nothing to control here (a single video, a live stream, or a disabled button), so the widget greys it out · ⚠️ see the note
+
+| Site (what was played) | Play / pause | Volume, mute | Seek | Previous / next | Artwork |
+|---|---|---|---|---|---|
+| YouTube: video | ✅ | ✅ | ✅ | Next ✅, Previous ➖ | ✅ |
+| YouTube: Mix / playlist | ✅ | ✅ | ✅ | ✅ | ✅ |
+| YouTube: Shorts (opened directly, and from a video) | ✅ | ✅ | ✅ | ✅ | ✅ |
+| YouTube: live stream | ✅ | ✅ | ✅ | Next ✅, Previous ➖ | ✅ |
+| Apple Music (previews, no login) | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Jamendo | ✅ | ✅ | ✅ | ✅ | site icon |
+| Radio Garden | ✅ | ✅ | ➖ live | ✅ changes station | ✅ |
+| PeerTube | ✅ | ✅ | ✅ | Next ✅, Previous ➖ | ✅ |
+| Spotify embedded player (30 s previews) | ✅ | ✅ | ✅ | ➖ | site icon |
+| SoundCloud embedded player | ✅ | ✅ | ✅ | ➖ | ✅ |
+| Internet Archive (audio, video) | ✅ | ✅ | ✅ | ➖ | ✅ |
+| Saregama (homepage song) | ✅ | ✅ | ✅ | ➖ | site icon |
+| Twitch (live) | ✅ | ✅ | ➖ live | ➖ | ✅ |
+| Streamable | ✅ | ✅ | not tested (clip too short) | ➖ | site icon |
+| Wikimedia Commons | ✅ | ✅ | ✅ | ➖ | site icon |
+| Video.js, Plyr and hls.js demo pages (players used by many smaller sites) | ✅ | ✅ | ✅ | ➖ | site icon |
+| Apple Podcasts | ✅ | ✅ | ✅ | ⚠️ 1 | ✅ |
+| BBC Sounds (live radio) | ✅ | ✅ | not tested (live) | ⚠️ 2 | ✅ |
+| Vimeo embedded player | ✅ | ✅ | ✅ | ➖ | ✅ |
+| JioHotstar (homepage clip only) | ✅ | ✅ | ✅ | ➖ | site icon |
+| MX Player (free episode, homepage trailer) | ✅ | ✅ | ⚠️ 3 | ➖ | site icon |
+
+1. With a single episode in the queue, *Next* ends it and *Previous* then does nothing. Not tested with a longer queue.
+2. *Previous* goes back several hours in the stream. *Next* does nothing while you are already at the live point.
+3. Jumping a minute ahead worked. A jump of about 14 minutes right after starting an episode often left it paused, and *Play* didn't revive it. The same jump with the site's own slider wasn't tested.
+
+The last three rows were tested in Chrome and Edge only: their videos didn't start in headless Brave.
+
+**Not tested, so nothing is promised for these:**
+
+| Site | Why |
 |---|---|
-| YouTube | verified in Edge, Chrome, Brave: detection, pause, play, volume, mute, thumbnail, site icon |
-| YouTube Music | verified in Edge (incl. previous/next); headless Chrome/Brave runs didn't reach playback (consent page) |
-| Spotify (open.spotify.com player/embed) | verified in Edge, Chrome, Brave (embed preview; the full web player needs a login) |
+| Gaana, JioSaavn, ZEE5, NDTV live | the site refuses automated browsers ("Access Denied") |
+| Bandcamp, Mixcloud, Rumble, Reddit, vimeo.com pages | bot check or block, which the tests don't try to get past |
+| Spotify web player, SoundCloud website | playback didn't start without a login in an automated browser; only their embedded players are tested |
+| YouTube Music | refused the automated browser this time; an earlier extension version was verified in Edge, including previous/next |
+| Netflix, Prime Video, Disney+ and other subscription services | need an account; not attempted |
+| Hungama, SonyLIV, Dailymotion, Kick, Odysee, Bilibili, Deezer, TIDAL, Audiomack, TuneIn, SomaFM, NTS, Free Music Archive, Facebook, TikTok, TED | the test couldn't start playback (login, age or region limits, page not available, or a player the test couldn't operate) |
+
+Most of these probably behave like the tested ones, since browsers give them the same `<audio>`/`<video>` elements, but players do have their own quirks: this round of tests found four bugs on sites that had been assumed to work. If one misbehaves, please open an issue with the page address.
+
+| Other web audio | Status |
+|---|---|
 | Google Meet-style calls | verified with a WebRTC loopback call: shown as call audio, volume/mute only |
-| SoundCloud, JioSaavn, Gaana | expected: these sites block or sign-in-wall automated browsers, so playback couldn't be started by the tests |
+
+### Desktop sources
 
 | Desktop source | Status |
 |---|---|
@@ -324,7 +371,7 @@ Tested on Windows 11 (December 2026) with extension 1.4.0. *Verified* means exer
 | **Web standards**: `<video>`/`<audio>`, Media Session, WebSocket | Tab detection, play/pause, seek, volume, titles, artwork on any site | Rarely | Affects tabs on many sites |
 | **Browser extension platform**: Manifest V3, sleeping tabs, autoplay rules | The extension in every browser | Now and then | Browsers fall back to one row each, with one volume for the whole browser |
 | **How a site uses its player**: replacing videos, resetting volume, autoplaying in background tabs | Correct rows and a steady volume | Now and then | Wrong or duplicate rows, or the volume jumping, on that site |
-| **Site-specific code** (next table) | Previous/next on most sites, YouTube volume | **Most likely**: sites change their pages without notice | Only that feature on that site |
+| **Site-specific code** (next table) | Previous/next on a few big sites, YouTube volume | **Most likely**: sites change their pages without notice | Only that feature on that site |
 | **Lists of app names** (`Identity.cs`) | Recognising local players, call apps, virtual machines and browsers | When an app is renamed or a new one appears | See *App-specific parts* |
 
 ### Site-specific parts
@@ -332,12 +379,12 @@ Tested on Windows 11 (December 2026) with extension 1.4.0. *Verified* means exer
 | Site | What is specific | Where | If the site changes |
 |---|---|---|---|
 | YouTube | Volume and mute through YouTube's own player | `page-hook.js` | Falls back to the generic volume control, which YouTube may reset |
-| YouTube, YouTube Music, Spotify, SoundCloud | The page's previous/next buttons | `SKIP_BUTTONS` in `content.js` | The buttons are greyed out, unless the page labels its buttons "Next"/"Previous" in English |
+| YouTube (with Shorts), YouTube Music, Spotify, SoundCloud | The page's previous/next buttons | `SKIP_BUTTONS` in `content.js` | The generic way below is used; if that finds nothing, the buttons are greyed out |
 | YouTube | Thumbnail address, used when the page offers no artwork | `artworkOf` in `content.js` | The site icon is shown instead |
 | Meeting sites (Meet, Teams, Zoom, Webex…) | Web addresses | `MeetingSite` in `Identity.cs` | Calls are still recognised when they play a WebRTC stream |
 | Well-known sites | Friendly names only | `SiteNames` in `Identity.cs` | The address is shown, e.g. `example.com` |
 
-Any other site uses the generic path: play/pause, seek, volume and mute need no site-specific code. Previous/next appear only if the page has buttons labelled *Next*/*Previous* (or *Next track*/*Previous track*) in English.
+Any other site uses the generic path: play/pause, seek, volume and mute need no site-specific code. Previous/next use what the site does for the keyboard's media keys (its Media Session handlers, whatever the page's language). Failing that, they use a button whose English label or tooltip says *Next*/*Previous*, alone or with *track*, *song*, *video*, *station* or *episode*. With neither, they are greyed out.
 
 ### App-specific parts
 
@@ -370,5 +417,5 @@ These are platform limits rather than gaps in the widget:
 - **Acrylic glass** needs Windows 11 22H2 (build 22621) or later. In acrylic mode, the collapsed pill uses DWM's rounded corners instead of a full capsule.
 - **Apps without media controls** (WSL, virtual machines, call apps, games) have nothing to pause or skip from outside, so they get volume and mute only. For WSL and VMs that is one level for everything the guest plays: Windows sees one stream from the WSLg client or the hypervisor, not the Linux/guest apps inside it. Media keys sent to a VM window are handled by the guest, not by the widget.
 - **Call detection** is by app (known call apps) and, in a browser, by a WebRTC stream played through a media element or a meeting site's address. A call app that isn't in the list shows as an ordinary app (still volume/mute only, since it has no media controls).
-- **Websites that block automated browsers** (JioSaavn, Gaana, SoundCloud's sign-in wall) couldn't be tested end-to-end here; they use ordinary `<audio>` elements and Media Session, which the extension handles generically. See [Compatibility](#compatibility).
+- **Not every website has been tested.** Some block automated browsers or need an account (Gaana, JioSaavn, Netflix, the full Spotify player…). [Websites](#websites) lists what was tested, function by function, and what wasn't.
 - **The global shortcut needs the widget running.** After *Exit* nothing can answer it.

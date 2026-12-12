@@ -255,8 +255,8 @@
       // The widget extrapolates the position while playing, so it is only re-sent on media events.
       position: Math.round((el.currentTime || 0) * 10) / 10,
       duration,
-      canPrevious: !!findSkipButton("previous"),
-      canNext: !!findSkipButton("next"),
+      canPrevious: canSkip("previous"),
+      canNext: canSkip("next"),
       artwork: artworkOf(el),
       kind: isCallAudio(el) ? "call" : "media",
     };
@@ -282,7 +282,7 @@
   // a few seconds into a playlist's first track), so look again now and then while media is listed.
   const skipTimer = setInterval(() => {
     if (!alive || !lastSkip) return;
-    if (`${!!findSkipButton("previous")}|${!!findSkipButton("next")}` !== lastSkip) scheduleReport();
+    if (`${canSkip("previous")}|${canSkip("next")}` !== lastSkip) scheduleReport();
   }, 1500);
 
   function scheduleReport() {
@@ -305,7 +305,8 @@
       started.add(el);
     }
     if (event.type === "loadedmetadata" || event.type === "play" || event.type === "playing") {
-      enforceWanted(el);
+      // A preloaded track starts long after it loaded: guard its first seconds too, e.g. against a fade-in to 100%.
+      enforceWanted(el, event.type === "playing" && el.currentTime < 2);
       // Site players update their previous/next buttons a moment after a new track starts.
       setTimeout(() => report(false), 1500);
       setTimeout(() => report(false), 4000);
@@ -326,6 +327,7 @@
   const enforcedSrc = new WeakMap(); // el -> media URL the wanted level was applied to
   const enforceUntil = new WeakMap(); // el -> time until which page changes count as the player's reset
   let lastOwnWrite = 0;
+  let levelBeforeMute = 0; // the volume when the widget last muted this page
 
   function loadWanted() {
     try {
@@ -352,23 +354,32 @@
     if (typeof wanted.muted === "boolean" && level.muted !== wanted.muted) setMuted(el, wanted.muted);
   }
 
-  function enforceWanted(el) {
+  function enforceWanted(el, starting) {
     if (!wanted) return;
     const src = el.currentSrc || el.src || "";
-    if (enforcedSrc.get(el) === src) return;
+    if (enforcedSrc.get(el) === src && !starting) return;
     enforcedSrc.set(el, src);
-    enforceUntil.set(el, Date.now() + ENFORCE_MS);
+    const until = Date.now() + ENFORCE_MS;
+    enforceUntil.set(el, until);
     applyWanted(el);
+    // Changes right after our own write are skipped (see onVolumeChange), so check once more at the end.
+    setTimeout(() => {
+      if (enforceUntil.get(el) === until && !gains.has(el)) applyWanted(el);
+    }, ENFORCE_MS - 50);
   }
 
   function onVolumeChange(el) {
     if (!wanted || Date.now() - lastOwnWrite < 150) return;
+    // With two players (crossfade, preloading) only the current one speaks for the user: the other is fading out.
+    if (primary && el !== primary && !primary.paused) return;
     if (Date.now() < (enforceUntil.get(el) || 0)) {
       setTimeout(() => applyWanted(el), 0); // the player resetting its level for the new track
     } else if (!gains.has(el)) {
       // The user changed it on the page itself. Read it after the page hook has published the player's level.
       setTimeout(() => {
         const level = levelOf(el);
+        // Volume 0 while muted from the widget is the player's way of muting, not a level to remember.
+        if (level.volume === 0 && wanted && wanted.muted) return;
         saveWanted({ volume: level.volume, muted: level.muted });
       }, 0);
     }
@@ -522,54 +533,97 @@
     return true;
   }
 
+  /** Any other player's button called "Next", "Next track", "Play the next track…" and so on, by label or tooltip. */
+  function labelled(word) {
+    return ["aria-label", "title"]
+      .flatMap((attr) => [
+        `[${attr}='${word}' i]`,
+        `[${attr}*='${word} track' i]`,
+        `[${attr}*='${word} song' i]`,
+        // only at the end: "Next videos" is a carousel arrow
+        `[${attr}$='${word} video' i]`,
+        `[${attr}$='${word} station' i]`,
+        `[${attr}$='${word} episode' i]`,
+      ])
+      .map((label) => `:is(button, [role='button'])${label}`)
+      .join(",");
+  }
+  const LABELLED = { next: labelled("next"), previous: labelled("previous") };
+
   // Site players that keep their own playlist: click their buttons so skip behaves like the page's own.
   const SKIP_BUTTONS = {
     next: [
+      "#navigation-button-down button", // YouTube Shorts
       ".ytp-next-button", // YouTube
       "ytmusic-player-bar .next-button", // YouTube Music
       "[data-testid='control-button-skip-forward']", // Spotify
       ".skipControl__next", // SoundCloud
-      "[aria-label='Next']",
-      "[aria-label='Next track']",
     ],
     previous: [
+      "#navigation-button-up button",
       ".ytp-prev-button",
       "ytmusic-player-bar .previous-button",
       "[data-testid='control-button-skip-back']",
       ".skipControl__previous",
-      "[aria-label='Previous']",
-      "[aria-label='Previous track']",
     ],
   };
 
   /** Is this player control usable right now? (Used both to click it and to report whether skipping is possible.) */
   function isUsable(button, generic) {
     if (!button || button.disabled || button.getAttribute("aria-disabled") === "true") return false;
+    // YouTube keeps the last video's player in the page, hidden, while Shorts is open: not its buttons.
+    const player = button.closest(".html5-video-player");
+    if (player && player.offsetParent === null) return false;
     // YouTube's skip controls are links and may sit hidden in the layout. The target URL alone doesn't tell:
     // a few seconds into a playlist track "previous" restarts it, so the link is gone but the button works and
     // says aria-disabled="false". Outside a playlist it says "true" (handled above).
     if (button.tagName === "A") return !!button.getAttribute("href") || button.getAttribute("aria-disabled") === "false";
-    // Generic aria-label matches must at least be on screen.
+    // Generic label matches must at least be on screen.
     return !generic || button.offsetParent !== null;
   }
 
-  function findSkipButton(which) {
-    for (const selector of SKIP_BUTTONS[which]) {
-      let button = null;
-      try {
-        button = document.querySelector(selector);
-      } catch (_) {
-        continue;
+  function knownButtonOff(which) {
+    return SKIP_BUTTONS[which].some((selector) => {
+      const button = document.querySelector(selector);
+      const player = button && button.closest(".html5-video-player");
+      if (!button || (player && player.offsetParent === null)) return false;
+      return button.disabled || button.getAttribute("aria-disabled") === "true";
+    });
+  }
+
+  function findSkipButton(which, generic) {
+    for (const selector of generic ? [LABELLED[which]] : SKIP_BUTTONS[which]) {
+      const onScreen = generic || selector.startsWith("#navigation-button");
+      for (const button of document.querySelectorAll(selector)) {
+        if (isUsable(button, onScreen)) return button;
       }
-      if (isUsable(button, selector.startsWith("[aria-label"))) return button;
     }
     return null;
   }
 
-  /** Clicks the page's own previous/next control. Without one the widget greys the button out, so nothing to do. */
+  /** Does the site handle the keyboard's previous/next media keys (see page-hook.js)? */
+  function handlesSkipKey(which) {
+    if (knownButtonOff(which)) return false; // its own button says "not now", e.g. outside a playlist
+    const root = document.documentElement;
+    return ((root && root.getAttribute("data-fmc-skip")) || "").split(",").includes(which);
+  }
+
+  function canSkip(which) {
+    return !!findSkipButton(which) || handlesSkipKey(which) || !!findSkipButton(which, true);
+  }
+
+  /**
+   * Known players: click their own previous/next control. Any other site: what it does for the media keys, else a
+   * button labelled "Next" / "Previous". Without any of these the widget greys the button out.
+   */
   function skip(which) {
-    const button = findSkipButton(which);
-    if (button) button.click();
+    const known = findSkipButton(which);
+    if (known) known.click();
+    else if (handlesSkipKey(which)) toPage({ cmd: "skip", which });
+    else {
+      const labelled = findSkipButton(which, true);
+      if (labelled) labelled.click();
+    }
   }
 
   /**
@@ -641,6 +695,7 @@
         for (const m of tracked) if (!m.paused) m.pause();
         break;
       case "setVolume":
+        levelBeforeMute = 0; // a level chosen while muted wins over the one before
         if (Number.isFinite(Number(msg.volume))) {
           // Remembered even with no element right now: the next media on this page starts at this level.
           saveWanted({ volume: Math.min(1, Math.max(0, Number(msg.volume))) });
@@ -660,8 +715,21 @@
         skip(msg.cmd);
         break;
       case "setMute":
+        if (el && msg.muted) {
+          const level = levelOf(el);
+          if (!level.muted && level.volume > 0) levelBeforeMute = level.volume;
+        }
         saveWanted({ muted: !!msg.muted });
         if (el) setMuted(el, !!msg.muted);
+        if (el && !msg.muted && levelBeforeMute > 0) {
+          // Some players (Apple Music) answer a mute by also dropping their volume to 0, and leave it there.
+          const back = levelBeforeMute;
+          setTimeout(() => {
+            if (!alive || levelOf(el).muted || levelOf(el).volume > 0) return;
+            saveWanted({ volume: back });
+            setVolume(el, back);
+          }, 250);
+        }
         break;
       case "restore":
         restore(el, msg);
