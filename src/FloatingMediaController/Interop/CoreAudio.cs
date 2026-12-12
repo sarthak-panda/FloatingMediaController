@@ -129,6 +129,61 @@ internal interface IMMNotificationClient
     int OnPropertyValueChanged([MarshalAs(UnmanagedType.LPWStr)] string deviceId, PropertyKey key);
 }
 
+/// <summary>Master volume and mute of one output device: what the keyboard's volume and mute keys change.</summary>
+[ComImport]
+[Guid("5CDF2C82-841E-4546-9722-0CF74078229A")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IAudioEndpointVolume
+{
+    [PreserveSig]
+    int RegisterControlChangeNotify(IAudioEndpointVolumeCallback callback);
+
+    [PreserveSig]
+    int UnregisterControlChangeNotify(IAudioEndpointVolumeCallback callback);
+
+    [PreserveSig]
+    int GetChannelCount(out uint count);
+
+    [PreserveSig]
+    int SetMasterVolumeLevel(float levelDb, ref Guid eventContext);
+
+    [PreserveSig]
+    int SetMasterVolumeLevelScalar(float level, ref Guid eventContext);
+
+    [PreserveSig]
+    int GetMasterVolumeLevel(out float levelDb);
+
+    [PreserveSig]
+    int GetMasterVolumeLevelScalar(out float level);
+
+    [PreserveSig]
+    int SetChannelVolumeLevel(uint channel, float levelDb, ref Guid eventContext);
+
+    [PreserveSig]
+    int SetChannelVolumeLevelScalar(uint channel, float level, ref Guid eventContext);
+
+    [PreserveSig]
+    int GetChannelVolumeLevel(uint channel, out float levelDb);
+
+    [PreserveSig]
+    int GetChannelVolumeLevelScalar(uint channel, out float level);
+
+    [PreserveSig]
+    int SetMute([MarshalAs(UnmanagedType.Bool)] bool muted, ref Guid eventContext);
+
+    [PreserveSig]
+    int GetMute([MarshalAs(UnmanagedType.Bool)] out bool muted);
+}
+
+[ComImport]
+[Guid("657804FA-D6AD-4496-8A60-352752AF4F89")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IAudioEndpointVolumeCallback
+{
+    [PreserveSig]
+    int OnNotify(IntPtr notificationData);
+}
+
 [ComImport]
 [Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

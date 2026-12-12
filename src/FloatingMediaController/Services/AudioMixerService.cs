@@ -14,6 +14,16 @@ public sealed record AudioSessionSnapshot(
     bool IsMuted,
     bool IsActive);
 
+/// <summary>The default output device as a whole: what the keyboard's mute and volume keys change.</summary>
+public sealed record SystemOutput(bool IsMuted, float Volume)
+{
+    /// <summary>Nothing can be heard, whatever the individual apps and tabs are set to.</summary>
+    public bool IsSilent => IsMuted || IsVolumeZero;
+
+    /// <summary>Below half a percent Windows shows 0.</summary>
+    public bool IsVolumeZero => Volume < 0.005f;
+}
+
 /// <summary>
 /// Per-application volume via Windows Core Audio (the same sessions the Windows Volume Mixer shows).
 /// All COM objects live on one dedicated MTA thread; notifications are event-driven
@@ -30,11 +40,18 @@ public sealed class AudioMixerService : IDisposable
     private readonly Dictionary<uint, (float? Level, bool? Muted)> _wanted = new(); // per process, set from the widget
     private IMMDeviceEnumerator? _enumerator;
     private DeviceNotificationClient? _deviceClient;
+    private string? _outputId; // default output device
+    private IAudioEndpointVolume? _output;
+    private EndpointVolumeClient? _outputClient;
+    private SystemOutput? _lastOutput;
     private bool _notifyQueued; // worker thread only
     private volatile bool _disposed;
 
     /// <summary>Raised on the audio worker thread with a full snapshot after any change.</summary>
     public event Action<IReadOnlyList<AudioSessionSnapshot>>? AudioUpdated;
+
+    /// <summary>Raised on the audio worker thread when the default output's mute or volume changes (null: no output).</summary>
+    public event Action<SystemOutput?>? OutputChanged;
 
     public void Start() => Post(Initialize);
 
@@ -95,6 +112,23 @@ public sealed class AudioMixerService : IDisposable
             QueueNotify();
         });
     }
+
+    /// <summary>Makes the default output audible again: unmutes it and, if its volume is 0, raises it to a quiet level.</summary>
+    public void RestoreOutput(float levelIfZero) => Post(() =>
+    {
+        if (_output is null)
+        {
+            return;
+        }
+
+        if (_output.GetMasterVolumeLevelScalar(out var level) >= 0 && new SystemOutput(false, level).IsVolumeZero)
+        {
+            _output.SetMasterVolumeLevelScalar(Math.Clamp(levelIfZero, 0f, 1f), ref s_eventContext);
+        }
+
+        _output.SetMute(false, ref s_eventContext);
+        ReadOutput();
+    });
 
     internal void Post(Action action)
     {
@@ -164,7 +198,72 @@ public sealed class AudioMixerService : IDisposable
             RemoveDevice(stale);
         }
 
+        TrackDefaultOutput();
         QueueNotify();
+    }
+
+    /// <summary>Follows the default output device (it changes when headphones are plugged in, for example).</summary>
+    private void TrackDefaultOutput()
+    {
+        string? id = null;
+        if (_enumerator!.GetDefaultAudioEndpoint(EDataFlow.Render, ERole.Multimedia, out var device) >= 0 && device is not null)
+        {
+            device.GetId(out id);
+        }
+
+        if (id != _outputId || _output is null)
+        {
+            ReleaseOutput();
+            var iid = typeof(IAudioEndpointVolume).GUID;
+            if (id is not null && device!.Activate(ref iid, CoreAudioConstants.CLSCTX_ALL, IntPtr.Zero, out var instance) >= 0 &&
+                instance is IAudioEndpointVolume output)
+            {
+                _outputId = id;
+                _output = output;
+                _outputClient = new EndpointVolumeClient(this);
+                var hr = output.RegisterControlChangeNotify(_outputClient);
+                if (hr < 0)
+                {
+                    Log.Info($"RegisterControlChangeNotify hr=0x{hr:X8}");
+                }
+            }
+        }
+
+        ReadOutput();
+    }
+
+    private void ReleaseOutput()
+    {
+        if (_output is not null && _outputClient is not null)
+        {
+            try
+            {
+                _output.UnregisterControlChangeNotify(_outputClient);
+            }
+            catch
+            {
+                // Device gone.
+            }
+        }
+
+        _output = null;
+        _outputClient = null;
+        _outputId = null;
+    }
+
+    internal void ReadOutput()
+    {
+        SystemOutput? now = null;
+        if (_output is not null && _output.GetMute(out var muted) >= 0 && _output.GetMasterVolumeLevelScalar(out var level) >= 0)
+        {
+            now = new SystemOutput(muted, level);
+        }
+
+        if (now != _lastOutput)
+        {
+            _lastOutput = now;
+            OutputChanged?.Invoke(now);
+        }
     }
 
     private void AddDevice(string id, IMMDevice device)
@@ -418,6 +517,7 @@ public sealed class AudioMixerService : IDisposable
 
     private void Cleanup()
     {
+        ReleaseOutput();
         foreach (var key in _sessions.Keys.ToList())
         {
             RemoveSession(key);
@@ -670,6 +770,22 @@ public sealed class AudioMixerService : IDisposable
         public int OnSessionCreated(IAudioSessionControl newSession)
         {
             _owner.Post(() => _owner.AddSession(_deviceId, newSession));
+            return 0;
+        }
+    }
+
+    [ComVisible(true)]
+    [ClassInterface(ClassInterfaceType.None)]
+    internal sealed class EndpointVolumeClient : IAudioEndpointVolumeCallback
+    {
+        private readonly AudioMixerService _owner;
+
+        public EndpointVolumeClient(AudioMixerService owner) => _owner = owner;
+
+        // Windows doesn't allow calling back into the endpoint from here, so read it on the worker.
+        public int OnNotify(IntPtr notificationData)
+        {
+            _owner.Post(_owner.ReadOutput);
             return 0;
         }
     }

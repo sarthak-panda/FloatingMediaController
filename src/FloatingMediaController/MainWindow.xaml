@@ -225,6 +225,20 @@
 
                     <Border Height="1" Background="{DynamicResource DividerBrush}" Margin="12,0,12,2" />
 
+                    <!-- Windows itself is silent (keyboard mute key, or master volume at 0): say so, or the
+                         widget's own volume controls look broken. -->
+                    <Border x:Name="SystemSilentBanner" CornerRadius="8" Background="{DynamicResource AccentSoftBrush}" Margin="12,5,12,3" Padding="10,4,4,4"
+                            Visibility="{Binding SystemSilent, Converter={StaticResource BoolToVisibility}}">
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" Style="{StaticResource TextButton}" Command="{Binding RestoreSoundCommand}"
+                                    Content="{Binding SystemSilentAction}" />
+                            <TextBlock DockPanel.Dock="Left" Text="&#xE74F;" FontFamily="{StaticResource IconFont}" FontSize="14" Margin="0,0,8,0"
+                                       Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding SystemSilentText}" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                       AutomationProperties.LiveSetting="Polite" />
+                        </DockPanel>
+                    </Border>
+
                     <!-- Every active session, simultaneously. -->
                     <ScrollViewer Style="{StaticResource OverlayScrollViewer}" MaxHeight="460" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                         <ItemsControl ItemsSource="{Binding Sessions}" ItemTemplate="{StaticResource SessionRowTemplate}" Margin="0,2,0,6" Focusable="False" />
@@ -264,6 +278,9 @@
                     <TextBlock Text="&#xE8D6;" FontFamily="{StaticResource IconFont}" FontSize="13"
                                Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
                     <TextBlock Text="{Binding PillText}" Margin="8,0,8,0" VerticalAlignment="Center" />
+                    <Button Style="{StaticResource IconButton}" Command="{Binding RestoreSoundCommand}" Content="&#xE74F;" FontSize="14"
+                            Foreground="{DynamicResource AccentBrush}" ToolTip="{Binding SystemSilentHint}"
+                            Visibility="{Binding SystemSilent, Converter={StaticResource BoolToVisibility}}" />
                     <Button Style="{StaticResource IconButton}" Command="{Binding PauseAllCommand}" Content="&#xE769;" ToolTip="Pause all"
                             Visibility="{Binding HasSessions, Converter={StaticResource BoolToVisibility}}" />
                     <Button Style="{StaticResource IconButton}" Command="{Binding ToggleCollapseCommand}" Content="&#xE70D;" ToolTip="Expand"
