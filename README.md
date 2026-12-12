@@ -38,7 +38,7 @@ Why the extension? Windows puts *all* tabs of a browser into one audio session (
 
 Volume uses `ISimpleAudioVolume` and is two-way synced with the Windows Volume Mixer. Some Windows builds no longer hand that interface out (`E_NOINTERFACE`). On those, the widget scales the session's channel volumes through `IChannelAudioVolume`, keeping the balance, and emulates mute. The level you chose is re-applied when a player opens a fresh audio session for its next track.
 
-Everything is event-driven: there are no polling loops. The one exception is a 1-second timer that moves progress bars along, which runs only while something with a timeline is playing.
+Nearly everything is event-driven. A few small timers run only while they're needed: one that moves progress bars along each second while something with a timeline is playing, one that tracks when apps without media controls start and stop making sound, and, in tabs with listed media, a 1.5-second check of whether the page's previous/next buttons are available.
 
 ## Repository layout
 
@@ -280,7 +280,7 @@ The tag (without the `v`) becomes the assembly version. Dependabot keeps actions
 
 ## Performance notes
 
-- **No polling.** GSMTC WinRT events, Core Audio callbacks and WebSocket pushes drive every update. The Core Audio thread blocks on an empty queue when idle. The extension's only periodic traffic is a 20-second keep-alive and a 30-second check for closed or sleeping tabs.
+- **Almost no polling.** GSMTC WinRT events, Core Audio callbacks and WebSocket pushes drive every update. The Core Audio thread blocks on an empty queue when idle. The extension's only periodic traffic is a 20-second keep-alive and a 30-second check for closed or sleeping tabs.
 - **Coalesced bridge state.** A burst of extension messages becomes at most one snapshot every 15 ms, built after the last of them, and snapshots are delivered in order.
 - **Footprint tuning:** workstation non-concurrent GC, English-only resources, and a one-off working-set trim five seconds after start-up.
 - **Targets:** under 0.5% idle CPU and under 45 MB RAM. WPF's baseline is the biggest fixed cost, so check the numbers on your own machine in Task Manager, once the working set has settled after start-up. They vary with GPU driver, DPI and how many rows are visible.
@@ -313,6 +313,49 @@ Tested on Windows 11 (December 2026) with extension 1.4.0. *Verified* means exer
 | Call apps | verified with a stand-in process named `Zoom.exe`: call row, no play button, untouched by Pause all |
 | Other apps | verified: volume/mute row named after the app |
 | VLC, Hyper-V, VirtualBox, VMware | expected: not installed on the test machine; detection is by process name |
+
+## Long-term maintenance
+
+**Are there a lot of dependencies to manage?** Few in the usual sense, but the widget does rely on software it doesn't control. The app ships with no third-party packages (only the test project uses NuGet) and the extension has no npm packages. The core works through general Windows and browser features. A smaller layer is written for particular sites and apps, and that is the part that needs upkeep.
+
+| Layer | What depends on it | Likely to break? | If it breaks |
+|---|---|---|---|
+| **Windows APIs**: system media sessions, Core Audio, UI Automation, tray, hotkey | Everything on the desktop side | Rarely | Affects many sources at once. It has happened: some Windows builds stopped handing out `ISimpleAudioVolume`, so there is a fallback. |
+| **Web standards**: `<video>`/`<audio>`, Media Session, WebSocket | Tab detection, play/pause, seek, volume, titles, artwork on any site | Rarely | Affects tabs on many sites |
+| **Browser extension platform**: Manifest V3, sleeping tabs, autoplay rules | The extension in every browser | Now and then | Browsers fall back to one row each, with one volume for the whole browser |
+| **How a site uses its player**: replacing videos, resetting volume, autoplaying in background tabs | Correct rows and a steady volume | Now and then | Wrong or duplicate rows, or the volume jumping, on that site |
+| **Site-specific code** (next table) | Previous/next on most sites, YouTube volume | **Most likely**: sites change their pages without notice | Only that feature on that site |
+| **Lists of app names** (`Identity.cs`) | Recognising local players, call apps, virtual machines and browsers | When an app is renamed or a new one appears | See *App-specific parts* |
+
+### Site-specific parts
+
+| Site | What is specific | Where | If the site changes |
+|---|---|---|---|
+| YouTube | Volume and mute through YouTube's own player | `page-hook.js` | Falls back to the generic volume control, which YouTube may reset |
+| YouTube, YouTube Music, Spotify, SoundCloud | The page's previous/next buttons | `SKIP_BUTTONS` in `content.js` | The buttons are greyed out, unless the page labels its buttons "Next"/"Previous" in English |
+| YouTube | Thumbnail address, used when the page offers no artwork | `artworkOf` in `content.js` | The site icon is shown instead |
+| Meeting sites (Meet, Teams, Zoom, Webex…) | Web addresses | `MeetingSite` in `Identity.cs` | Calls are still recognised when they play a WebRTC stream |
+| Well-known sites | Friendly names only | `SiteNames` in `Identity.cs` | The address is shown, e.g. `example.com` |
+
+Any other site uses the generic path: play/pause, seek, volume and mute need no site-specific code. Previous/next appear only if the page has buttons labelled *Next*/*Previous* (or *Next track*/*Previous track*) in English.
+
+### App-specific parts
+
+- **Apps with Windows media controls** (Spotify, Media Player…) need no app-specific code for play, pause, skip or seek. Volume needs the app matched to its audio session, which is automatic for most apps and has special cases for Firefox and Opera.
+- **Players without them** (VLC 3, MPC-HC, PotPlayer…) are found by process name and driven by their English button names, with `WM_APPCOMMAND` as the fallback. One that isn't in the list gets volume and mute only, while it makes sound.
+- **Call apps and virtual machines** are recognised by process name. One that isn't in the list is shown as an ordinary app, still with volume and mute. For a call app that also means **Mute all** no longer skips it.
+
+### What needs regular attention
+
+- **.NET version. Due now:** .NET 8 reached end of support on 10 November 2026 and gets no more security fixes. Moving to .NET 10 (LTS, supported until 14 November 2028) is the next maintenance task. The `win-x64-standalone` build carries its own copy of .NET, so it only gets runtime fixes through a new release.
+- **YouTube, after a redesign:** check volume, previous/next in a Mix, and a restored background tab. Most site-specific fixes so far were for YouTube.
+- **Extension updates:** an unpacked extension doesn't update itself. Replace the files, reload the extension, then reload tabs that were already open.
+- **Firefox:** each new extension version has to be signed again to stay installed in release Firefox.
+- **CI actions and test packages:** Dependabot opens a grouped pull request every month. It doesn't move the app to a new .NET version.
+
+CI covers the widget with unit tests and checks the extension's manifests and script syntax. It does **not** test real websites, so a site change shows up as a bug report, not a failed build.
+
+**What to expect:** with only occasional upkeep, basic control of media apps and browser tabs should keep working for years, because it rests on stable, public APIs. Expect small fixes from time to time for individual sites, mostly YouTube.
 
 ## Remaining limitations
 
