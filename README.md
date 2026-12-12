@@ -59,6 +59,7 @@ src/FloatingMediaController/
   Infrastructure/Backdrop.cs      optional Windows 11 acrylic (DWM system backdrop)
   Interop/                        hand-written Core Audio COM + Win32 P/Invoke
 tests/FloatingMediaController.Tests/  xUnit: unit, bridge stress and UI Automation tests
+tests/sites/                      real-website test of the extension (Node, headless Chrome/Edge)
 extension/                        companion extension (Manifest V3)
   manifest.json                   Chromium browsers
   manifest.firefox.json           Firefox (renamed to manifest.json when packaged)
@@ -66,6 +67,7 @@ extension/                        companion extension (Manifest V3)
   content.js                      media discovery, reporting and commands (isolated world)
   page-hook.js                    page-world hook: hidden media, site player adapters (YouTube)
 .github/workflows/ci.yml          CI/CD pipeline
+.github/workflows/site-tests.yml  twice-monthly, optional run of the site test
 ```
 
 ## Requirements
@@ -232,7 +234,7 @@ Widget → extension:
 - Settings: theme, opacity, artwork and shortcut changed in `settings.json` were applied after a restart. A theme picked in the panel applied live to every element and was saved. 60 % opacity measured as 57 % brightness against black.
 - Sources: Media Player, legacy Windows Media Player, WSL (`paplay` through WSLg), a stand-in `Zoom.exe` and a generic app each got the expected row; *Pause all* left the call and the generic app alone.
 
-**Real sites** were tested in headless Chrome, Edge and Brave with the extension and a fake bridge, checking the page's own player after every command: see [Websites](#websites). This is run by hand, not in CI, so the results are a snapshot of December 2026.
+**Real sites** were tested in headless Chrome, Edge and Brave with the extension and a fake bridge, checking the page's own player after every command: see [Websites](#websites). Those results are a snapshot of December 2026; the [site test](#site-test) repeats most of them twice a month.
 
 **Sleeping tabs** were tested in headless Edge driven over the DevTools protocol. Each case started with a playing tab, paused at about 4 s, then put it to sleep:
 - frozen (the `freeze` event fires, as with Edge sleeping tabs)
@@ -258,6 +260,25 @@ Each case covered volume, pause, mute and resume. Other runs checked:
 - Memory went back to 60–75 MB once the tabs were gone, the same after the second flood as after the first.
 
 While an accessibility client (a screen reader, UI Automation) is reading the window, WPF builds accessibility objects for every new row, so the same flood can stall the UI for seconds. Realistic pages send a few updates per media event, not thousands a second.
+
+### Site test
+
+`tests/sites/site-test.mjs` plays media on about 25 real websites in a headless browser, sends the widget's commands and checks the page's own player after each one. It needs Node 22 and Chrome or Edge, nothing to install:
+
+```
+node tests/sites/site-test.mjs                  # all sites, about half an hour
+node tests/sites/site-test.mjs youtube jamendo  # only these
+```
+
+On GitHub it is the separate, optional workflow **Site tests**. It runs on the 1st and 15th of each month, or by hand from *Actions › Site tests › Run workflow*. It isn't part of the normal CI, so a website can't block a merge.
+
+| Result | Meaning |
+|---|---|
+| ✅ pass | Everything checked on that site works |
+| ❌ broken | Media played, but a control failed twice in a row. The run fails, and a scheduled run also opens an issue (or comments on the open one). |
+| ➖ did not start | The test couldn't get media playing: a bot check, region, login or changed page. It says nothing about the extension, so the run doesn't fail. GitHub's servers are blocked more often than a home connection. |
+
+Sites that need an account or refuse automated browsers (Gaana, JioSaavn, Netflix, the full Spotify player…) can't be covered this way. To add a site, add a line to `tests/sites/sites.json`. GitHub pauses scheduled workflows in public repositories after 60 days without activity; the Actions page then has a button to turn it back on.
 
 ## CI / CD
 
@@ -400,7 +421,7 @@ Any other site uses the generic path: play/pause, seek, volume and mute need no 
 - **Firefox:** each new extension version has to be signed again to stay installed in release Firefox.
 - **CI actions and test packages:** Dependabot opens a grouped pull request every month. It doesn't move the app to a new .NET version.
 
-CI covers the widget with unit tests and checks the extension's manifests and script syntax. It does **not** test real websites, so a site change shows up as a bug report, not a failed build.
+CI covers the widget with unit tests and checks the extension's manifests and script syntax. Real websites are covered by the separate [site test](#site-test), twice a month, as far as they let an automated browser in. For the rest, a change shows up as a bug report.
 
 **What to expect:** with only occasional upkeep, basic control of media apps and browser tabs should keep working for years, because it rests on stable, public APIs. Expect small fixes from time to time for individual sites, mostly YouTube.
 

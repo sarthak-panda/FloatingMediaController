@@ -1,0 +1,82 @@
+name: Site tests
+
+# Real websites change without notice. This plays media on them with the extension and checks the widget's controls.
+# Optional on purpose: it never runs for ordinary pushes or pull requests, so a website can't block a merge.
+on:
+  schedule:
+    - cron: "17 4 1,15 * *" # twice a month; cron has no "every two weeks"
+  workflow_dispatch:
+    inputs:
+      sites:
+        description: "Sites to test, separated by spaces (names from tests/sites/sites.json). Empty: all"
+        default: ""
+      browser:
+        description: "Browser"
+        type: choice
+        options: [chrome, edge]
+        default: chrome
+  pull_request: # only when the test itself changes
+    paths:
+      - "tests/sites/**"
+      - ".github/workflows/site-tests.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sites:
+    name: Real websites
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      issues: write # scheduled runs report broken sites in an issue
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Test sites
+        id: test
+        env:
+          BROWSER: ${{ inputs.browser || 'chrome' }}
+          SITES: ${{ inputs.sites }}
+          SITE_TEST_OUT: ${{ runner.temp }}/site-test
+        run: |
+          set -f # no file name expansion: the site names are split on spaces only
+          code=0
+          node tests/sites/site-test.mjs $SITES || code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          exit $code
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: site-test
+          path: |
+            ${{ runner.temp }}/site-test/report.md
+            ${{ runner.temp }}/site-test/results.json
+          if-no-files-found: ignore
+
+      # Code 1 means a site's controls are broken; 2 means the test itself could not run, and only fails the run.
+      - name: Report broken sites in an issue
+        if: failure() && github.event_name == 'schedule' && steps.test.outputs.code == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Site tests: some sites are broken"
+          { cat "$RUNNER_TEMP/site-test/report.md"; echo; echo "Run: $RUN_URL"; } > body.md
+          issue=$(gh issue list --state open --limit 200 --json number,title --jq "map(select(.title == \"$title\"))[0].number // empty")
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body-file body.md
+          else
+            gh issue create --title "$title" --body-file body.md
+          fi

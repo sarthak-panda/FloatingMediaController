@@ -53,7 +53,7 @@ jobs:
             if (chromium !== firefox) throw new Error('manifest versions differ: ' + chromium + ' vs ' + firefox);
             console.log('manifests', chromium, 'ok');
           "
-          for f in extension/*.js; do node --check "$f"; done
+          for f in extension/*.js tests/sites/*.mjs; do node --check "$f"; done
 
       - name: Package extension (Chromium and Firefox)
         run: |
