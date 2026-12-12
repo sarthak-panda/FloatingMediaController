@@ -222,3 +222,16 @@ public class TitleTests
     public void SameMedia(string tab, string media, bool same) =>
         Assert.Equal(same, TextUtil.SameMedia(tab, media));
 }
+
+public class SystemOutputTests
+{
+    [Theory]
+    [InlineData(false, 1f, false)]
+    [InlineData(false, 0.01f, false)] // Windows shows 1%: quiet, but not silent
+    [InlineData(true, 1f, true)]
+    [InlineData(false, 0f, true)]
+    [InlineData(false, 0.004f, true)] // shown as 0%
+    [InlineData(true, 0f, true)]
+    public void IsSilent_WhenMutedOrAtZero(bool muted, float volume, bool silent) =>
+        Assert.Equal(silent, new SystemOutput(muted, volume).IsSilent);
+}

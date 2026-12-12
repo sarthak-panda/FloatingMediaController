@@ -124,6 +124,7 @@ With the Firefox extension connected, Firefox's single system-media row is repla
 - **Pill mode**: collapsed, or automatically when nothing is playing (a translucent idle pill). Double-click or ▾ to expand.
 - **Minimize to taskbar**: the widget gets a taskbar button only while minimized. Click it to bring the widget back.
 - **Right-click** anywhere for a quick menu: Settings…, Always on top, Collapse to pill, Minimize to taskbar, Hide to notification area, Show artwork, Start with Windows, Acrylic glass, Pause all, Mute all, Exit.
+- **Windows muted?** If Windows itself is muted (the keyboard's mute key) or its volume is at 0, nothing in the list can be heard, whatever its own level. The widget then says so at the top, with a button to unmute (or to set 20 % if the volume was at 0). The collapsed pill shows a crossed-out speaker that does the same. This follows the default output device. Some headsets and laptops mute in hardware without telling Windows; the widget can't see that.
 
 ### Settings
 

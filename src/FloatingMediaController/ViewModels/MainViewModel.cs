@@ -47,6 +47,7 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
     private bool _allMuted;
     private bool _bridgeConnected;
     private string _bridgeStatusText = "Browser bridge starting…";
+    private SystemOutput? _output;
 
     public MainViewModel(SettingsService settings, Dispatcher dispatcher)
     {
@@ -67,6 +68,7 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
             _audioSnapshot = s;
             QueueRebuild();
         };
+        _audio.OutputChanged += s => _dispatcher.BeginInvoke(() => Output = s);
         _bridge.StateChanged += s =>
         {
             _bridgeState = s;
@@ -75,6 +77,7 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
 
         PauseAllCommand = new RelayCommand(_ => PauseAll(), _ => Sessions.Any(s => s.IsPlaying && s.IsBulkPausable));
         MuteAllCommand = new RelayCommand(_ => ToggleMuteAll(), _ => Sessions.Any(s => s.HasVolume && !s.IsCall));
+        RestoreSoundCommand = new RelayCommand(() => _audio.RestoreOutput(RestoredVolume));
         TogglePinCommand = new RelayCommand(() => IsPinned = !IsPinned);
         ToggleCollapseCommand = new RelayCommand(() => IsCollapsed = !IsCollapsed);
         ToggleStartupCommand = new RelayCommand(() => StartWithWindows = !StartWithWindows);
@@ -112,6 +115,9 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
     public ICommand PauseAllCommand { get; }
 
     public ICommand MuteAllCommand { get; }
+
+    /// <summary>Unmutes Windows itself (the keyboard's mute key), or raises its volume from 0.</summary>
+    public ICommand RestoreSoundCommand { get; }
 
     public ICommand TogglePinCommand { get; }
 
@@ -432,6 +438,33 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
     }
 
     public string MuteAllGlyph => AllMuted ? GlyphMuted : GlyphVolume;
+
+    /// <summary>Where the Windows volume goes from 0: audible, but no sudden blast.</summary>
+    private const float RestoredVolume = 0.2f;
+
+    private SystemOutput? Output
+    {
+        get => _output;
+        set
+        {
+            if (SetProperty(ref _output, value))
+            {
+                OnPropertyChanged(nameof(SystemSilent));
+                OnPropertyChanged(nameof(SystemSilentText));
+                OnPropertyChanged(nameof(SystemSilentAction));
+                OnPropertyChanged(nameof(SystemSilentHint));
+            }
+        }
+    }
+
+    /// <summary>Windows itself is muted or at 0, so nothing below can be heard whatever its own level says.</summary>
+    public bool SystemSilent => Output?.IsSilent == true;
+
+    public string SystemSilentText => Output is { IsMuted: true } ? "Windows sound is muted" : "Windows volume is at 0%";
+
+    public string SystemSilentAction => Output is { IsVolumeZero: true } ? $"Set to {RestoredVolume * 100:0}%" : "Unmute";
+
+    public string SystemSilentHint => $"{SystemSilentText}. Click: {SystemSilentAction}";
 
     public bool HasSessions => SessionCount > 0;
 
