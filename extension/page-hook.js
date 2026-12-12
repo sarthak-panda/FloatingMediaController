@@ -79,6 +79,55 @@
     /* ignore */
   }
 
+  // ------------------------------------------------------------ previous / next through Media Session
+
+  // Sites register what the keyboard's media keys should do (navigator.mediaSession). Remember the previous/next
+  // handlers so the widget's buttons can use them on any site, without knowing its page layout.
+  const SKIP_ATTR = "data-fmc-skip"; // page -> content script: which of "previous,next" the site handles
+  const skipHandlers = { previoustrack: null, nexttrack: null };
+
+  function publishSkip() {
+    const root = document.documentElement;
+    if (!root) return;
+    const can = [skipHandlers.previoustrack && "previous", skipHandlers.nexttrack && "next"].filter(Boolean).join(",");
+    if (can) root.setAttribute(SKIP_ATTR, can);
+    else root.removeAttribute(SKIP_ATTR);
+  }
+
+  try {
+    const sessionProto = MediaSession.prototype;
+    const originalSetHandler = sessionProto.setActionHandler;
+    const patchedSetHandler = {
+      setActionHandler(action, handler) {
+        const result = originalSetHandler.apply(this, arguments); // throws for unknown actions, as before
+        if (action === "previoustrack" || action === "nexttrack") {
+          skipHandlers[action] = typeof handler === "function" ? handler : null;
+          publishSkip();
+        }
+        return result;
+      },
+    }.setActionHandler;
+    Object.defineProperty(patchedSetHandler, "toString", { value: () => originalSetHandler.toString() });
+    Object.defineProperty(sessionProto, "setActionHandler", {
+      ...Object.getOwnPropertyDescriptor(sessionProto, "setActionHandler"),
+      value: patchedSetHandler,
+    });
+  } catch (_) {
+    /* no Media Session in this browser */
+  }
+
+  document.addEventListener(COMMAND, (event) => {
+    try {
+      const cmd = JSON.parse(event.detail);
+      if (cmd.cmd !== "skip") return;
+      const action = cmd.which === "previous" ? "previoustrack" : "nexttrack";
+      const handler = skipHandlers[action];
+      if (handler) handler({ action });
+    } catch (_) {
+      /* the site's own handler failed */
+    }
+  });
+
   // ------------------------------------------------------------ site adapters
 
   /** YouTube (www, m., music.): the movie player keeps its own volume and re-applies it to every new video. */
@@ -86,8 +135,16 @@
     name: "youtube",
     matches: () => /(^|\.)youtube(-nocookie)?\.com$/.test(location.hostname),
     player() {
-      const p = document.getElementById("movie_player") || document.querySelector(".html5-video-player");
-      return p && typeof p.setVolume === "function" && typeof p.getVolume === "function" ? p : null;
+      // A page can hold several players: after moving from a video to Shorts, the old one stays, hidden and
+      // paused. Use the one that is playing, else the one on screen. Muted hover previews come last.
+      const players = [...document.querySelectorAll(".html5-video-player")].filter(
+        (p) => typeof p.setVolume === "function" && typeof p.getVolume === "function",
+      );
+      const main = document.getElementById("movie_player");
+      players.sort((a, b) => (b === main) - (a === main) || /preview/.test(a.id) - /preview/.test(b.id));
+      const playing = (p) => [...p.querySelectorAll("video")].some((v) => !v.paused);
+      const shown = (p) => p.offsetParent !== null;
+      return players.find((p) => shown(p) && playing(p)) || players.find(playing) || players.find(shown) || players[0] || null;
     },
     read(p) {
       return { volume: p.getVolume() / 100, muted: !!p.isMuted() };
