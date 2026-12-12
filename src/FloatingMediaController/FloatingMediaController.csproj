@@ -3,7 +3,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <!-- 22621 SDK projection for compile; runs on Windows 10 2004 (19041) and later. -->
-    <TargetFramework>net8.0-windows10.0.22621.0</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.22621.0</TargetFramework>
     <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
     <UseWPF>true</UseWPF>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
@@ -13,7 +13,7 @@
     <RootNamespace>FloatingMediaController</RootNamespace>
     <AssemblyName>FloatingMediaController</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <!-- Let the small framework-dependent build run on a newer Desktop Runtime (e.g. only .NET 9 installed). -->
+    <!-- Let the small framework-dependent build run on a newer Desktop Runtime (e.g. only .NET 11 installed). -->
     <RollForward>Major</RollForward>
 
     <Version>1.0.0</Version>
@@ -21,7 +21,7 @@
     <Description>Always-on-top floating widget for per-app and per-tab media control.</Description>
 
     <!-- Footprint tuning: workstation non-concurrent GC, English-only satellite resources.
-         (InvariantGlobalization is deliberately OFF: on .NET 8 it makes WPF throw CultureNotFoundException.) -->
+         (InvariantGlobalization is deliberately OFF: it makes WPF throw CultureNotFoundException.) -->
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>

@@ -80,7 +80,7 @@ jobs:
 
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 10.0.x
 
       - name: Compute version
         id: version
@@ -115,7 +115,7 @@ jobs:
           $v = '${{ steps.version.outputs.value }}'
           $common = @('-c','Release','-p:PublishSingleFile=true','-p:IncludeNativeLibrariesForSelfExtract=true','-p:DebugType=none',"-p:Version=$v")
 
-          # Small framework-dependent builds (needs .NET 8 Desktop Runtime)
+          # Small framework-dependent builds (needs .NET 10 Desktop Runtime)
           dotnet publish $env:PROJECT -r win-x64   --self-contained false @common -o publish/win-x64
           dotnet publish $env:PROJECT -r win-arm64 --self-contained false @common -o publish/win-arm64
           # Self-contained x64 build (no runtime install needed)
