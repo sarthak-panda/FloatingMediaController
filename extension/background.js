@@ -9,7 +9,8 @@ const BRIDGE_URL = `ws://127.0.0.1:${PORT}`;
 const KEEPALIVE_MS = 20000; // < 30 s so Chrome keeps the service worker alive while connected
 const MAX_BACKOFF_MS = 15000;
 const RECONNECT_ALARM = "fmc-reconnect";
-const ACK_MS = 1500; // a page that has not answered a command by then is not running (frozen / sleeping)
+const ACK_MS = 1500; // a page that has not answered a command by then may not be running (frozen / sleeping)
+const BUSY_MS = 15000; // …but if the browser says the tab is awake, it is more likely busy: give it this long
 const WAKE_TIMEOUT_MS = 20000; // a woken tab that has not started by then needs the user to look at it
 const WAKE_PROBE_MS = 1000; // how often a waking page is asked to start its media
 const HELD_PROBES = 3; // act after this many "the browser holds / blocks my playback" answers
@@ -529,7 +530,10 @@ async function onWakeStatus(tabId, status) {
   chrome.tabs.update(tabId, { active: true }).catch(() => {});
 }
 
-/** Sends a command and reports "ok", "gone" (no content script) or "timeout" (page not running). */
+/**
+ * Sends a command and reports "ok", "gone" (no content script) or "timeout" (page not running). A page that is only
+ * busy still gets the command once it is done, so waking it, which reloads it, would lose the user's place for nothing.
+ */
 function deliver(tabId, payload, options) {
   return new Promise((resolve) => {
     let settled = false;
@@ -539,7 +543,11 @@ function deliver(tabId, payload, options) {
       clearTimeout(timer);
       resolve(result);
     };
-    const timer = setTimeout(() => finish("timeout"), ACK_MS);
+    let timer = setTimeout(async () => {
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      if (!tab || isAsleep(tab)) finish("timeout");
+      else if (!settled) timer = setTimeout(() => finish("timeout"), BUSY_MS - ACK_MS);
+    }, ACK_MS);
     // Content scripts before 1.3 do not acknowledge; they resolve with undefined, which still means "alive".
     chrome.tabs.sendMessage(tabId, payload, options).then(() => finish("ok"), () => finish("gone"));
   });
