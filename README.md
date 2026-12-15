@@ -276,7 +276,7 @@ On GitHub it is the separate, optional workflow **Site tests**. It runs on the 1
 |---|---|
 | ✅ pass | Everything checked on that site works |
 | ❌ broken | Media played, but a control failed twice in a row. The run fails, and a scheduled run also opens an issue (or comments on the open one). |
-| ➖ did not start | The test couldn't get media playing: a bot check, region, login or changed page. It says nothing about the extension, so the run doesn't fail. GitHub's servers are blocked more often than a home connection. |
+| ➖ did not start | The test couldn't get media playing: a bot check, region, login or changed page. It says nothing about the extension, so the run doesn't fail. GitHub's servers are blocked more often than a home connection. The same goes for a single step: if Next moves on but the site refuses to play that item (YouTube's "confirm you're not a bot"), Next is reported as not checked. |
 
 Sites that need an account or refuse automated browsers (Gaana, JioSaavn, Netflix, the full Spotify player…) can't be covered this way. To add a site, add a line to `tests/sites/sites.json`. GitHub pauses scheduled workflows in public repositories after 60 days without activity; the Actions page then has a button to turn it back on.
 

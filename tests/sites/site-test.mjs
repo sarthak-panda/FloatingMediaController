@@ -13,6 +13,8 @@
 //   NO START  the test could not get media playing (bot check, region, login, changed page). Says nothing about the
 //             extension, so it is only reported. A site marked "required" counts as BROKEN instead.
 //
+// A skip that moved on to an item the site then refuses to play here is noted as "not checked", not as a failure.
+//
 // It never signs in, accepts cookies or works around bot checks.
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -60,9 +62,9 @@ const listen = (server) => new Promise((r) => server.listen(0, "127.0.0.1", () =
 
 // ---------------------------------------------------------------- local page: the canary that needs no internet
 
-/** Ten seconds of a quiet 440 Hz tone. */
+/** Two minutes of a quiet 440 Hz tone: a track must not end by itself during a check, or a dead Next looks alive. */
 function tone() {
-  const rate = 8000, samples = rate * 10, wav = Buffer.alloc(44 + samples * 2);
+  const rate = 8000, samples = rate * 120, wav = Buffer.alloc(44 + samples * 2);
   wav.write("RIFF", 0); wav.writeUInt32LE(36 + samples * 2, 4); wav.write("WAVEfmt ", 8); wav.writeUInt32LE(16, 16);
   wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(rate, 24); wav.writeUInt32LE(rate * 2, 28);
   wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write("data", 36); wav.writeUInt32LE(samples * 2, 40);
@@ -81,6 +83,13 @@ const LOCAL_PAGE = `<!doctype html><title>Media keys</title><audio id=a></audio>
 const wav = tone();
 const pages = http.createServer((req, res) => {
   const audio = req.url.startsWith("/tone.wav");
+  const range = audio && /bytes=(\d+)-(\d*)/.exec(req.headers.range || ""); // without ranges the page can't seek
+  if (range) {
+    const from = Number(range[1]), to = range[2] ? Number(range[2]) : wav.length - 1;
+    res.writeHead(206, { "Content-Type": "audio/wav", "Accept-Ranges": "bytes", "Content-Range": `bytes ${from}-${to}/${wav.length}` });
+    res.end(wav.subarray(from, to + 1));
+    return;
+  }
   res.writeHead(200, { "Content-Type": audio ? "audio/wav" : "text/html; charset=utf-8" });
   res.end(audio ? wav : LOCAL_PAGE);
 });
@@ -235,6 +244,12 @@ async function testSite(name, port) {
     const b = await player();
     return !!b && !b.paused && b.time > a.time + 0.5;
   };
+  // What the page says instead of playing, e.g. YouTube to a data centre: "Sign in to confirm you're not a bot".
+  const refusal = async () => {
+    const text = (await evaluate(page, `[...document.querySelectorAll(".ytp-error, yt-playability-error-supported-renderers, yt-player-error-message-renderer")]
+      .filter((e) => e.offsetParent).map((e) => e.innerText).concat((document.body?.innerText || "").slice(0, 400)).join(" ").replace(/\\s+/g, " ")`)) || "";
+    return /confirm you.re not a bot|video unavailable|content isn.t available|not available in your (region|country)/i.exec(text)?.[0] || "";
+  };
   const click = async (session, at) => {
     for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await call("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 }, session);
   };
@@ -298,6 +313,7 @@ async function testSite(name, port) {
       checks.seek = (await within(8000, async () => { const m = await player(); return m && m.time > to - 4 && m.time < to + 15; })) && (await within(12000, advancing));
     }
 
+    const notes = [];
     for (const which of ["next", "previous"]) {
       if (!site[which]) continue;
       const can = which === "next" ? "canNext" : "canPrevious";
@@ -305,12 +321,22 @@ async function testSite(name, port) {
         checks[which] = false; // used to be offered here, and is greyed out now
         continue;
       }
-      const from = await player(), title = row().title;
+      const from = await player(), title = row().title, address = await evaluate(page, "location.href");
       send({ action: which, tabId });
       checks[which] = await within(15000, async () => {
         const m = await player();
         return m && !m.paused && (m.src !== from.src || row().title !== title || m.time < from.time - 2);
       });
+      if (!checks[which]) {
+        const now = await evaluate(page, "location.href"), refused = await refusal(), m = await player();
+        if (now !== address && refused) {
+          // The skip worked: the page moved on. The site then wouldn't play that item on this machine.
+          delete checks[which];
+          notes.push(`${which} not checked: it moved on, but the site answered "${refused}"`);
+          continue;
+        }
+        notes.push(`${which}: page ${now === address ? "did not change" : "moved to " + now}, ${m ? `media paused=${m.paused} at ${Math.round(m.time)} s` : "no media"}${refused ? `, "${refused}"` : ""}`);
+      }
       if (which === "next") {
         await sleep(5000); // long enough for a page to bring its own volume back
         checks["volume after next"] = await atLevel();
@@ -321,7 +347,7 @@ async function testSite(name, port) {
     checks["removed on close"] = await within(8000, () => !tabs.has(tabId));
 
     const bad = Object.keys(checks).filter((k) => !checks[k]);
-    return { status: bad.length ? "BROKEN" : "PASS", checks, detail: bad.length ? "failed: " + bad.join(", ") : "" };
+    return { status: bad.length ? "BROKEN" : "PASS", checks, detail: [bad.length ? "failed: " + bad.join(", ") : "", ...notes].filter(Boolean).join("; ") };
   } finally {
     listeners.delete(onEvent);
     await call("Target.closeTarget", { targetId: target.targetId });
