@@ -97,6 +97,8 @@
                           AutomationProperties.Name="Close button hides to notification area">
                     <TextBlock Text="Close button hides to the notification area" TextWrapping="Wrap" />
                 </CheckBox>
+                <TextBlock Style="{StaticResource HintText}" Margin="0,0,46,0"
+                           Text="Off: the close button exits the app, and the global shortcut can't bring it back." />
 
                 <!-- ===================== Global shortcut ===================== -->
                 <TextBlock Style="{StaticResource SectionHeader}" Text="GLOBAL SHORTCUT" />

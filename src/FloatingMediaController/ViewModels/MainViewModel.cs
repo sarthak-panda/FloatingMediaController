@@ -69,6 +69,7 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
             QueueRebuild();
         };
         _audio.OutputChanged += s => _dispatcher.BeginInvoke(() => Output = s);
+        _audio.DevicesChanged += d => _dispatcher.BeginInvoke(() => SetDevices(d));
         _bridge.StateChanged += s =>
         {
             _bridgeState = s;
@@ -78,6 +79,8 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         PauseAllCommand = new RelayCommand(_ => PauseAll(), _ => Sessions.Any(s => s.IsPlaying && s.IsBulkPausable));
         MuteAllCommand = new RelayCommand(_ => ToggleMuteAll(), _ => Sessions.Any(s => s.HasVolume && !s.IsCall));
         RestoreSoundCommand = new RelayCommand(() => _audio.RestoreOutput(RestoredVolume));
+        RefreshCommand = new RelayCommand(Refresh);
+        ToggleMasterMuteCommand = new RelayCommand(_ => _audio.SetOutputMute(!MasterMuted), _ => HasOutput);
         TogglePinCommand = new RelayCommand(() => IsPinned = !IsPinned);
         ToggleCollapseCommand = new RelayCommand(() => IsCollapsed = !IsCollapsed);
         ToggleStartupCommand = new RelayCommand(() => StartWithWindows = !StartWithWindows);
@@ -118,6 +121,11 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
 
     /// <summary>Unmutes Windows itself (the keyboard's mute key), or raises its volume from 0.</summary>
     public ICommand RestoreSoundCommand { get; }
+
+    /// <summary>Forgets every row and looks for all sources again.</summary>
+    public ICommand RefreshCommand { get; }
+
+    public ICommand ToggleMasterMuteCommand { get; }
 
     public ICommand TogglePinCommand { get; }
 
@@ -236,8 +244,11 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
             _settings.Current.CloseToTray = value;
             _settings.Save();
             OnPropertyChanged();
+            OnPropertyChanged(nameof(CloseToolTip));
         }
     }
+
+    public string CloseToolTip => CloseToTray ? "Close (keeps running in the notification area)" : "Close (exit)";
 
     // ------------------------------------------------------------------ global hotkey
 
@@ -453,7 +464,127 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
                 OnPropertyChanged(nameof(SystemSilentText));
                 OnPropertyChanged(nameof(SystemSilentAction));
                 OnPropertyChanged(nameof(SystemSilentHint));
+                OnPropertyChanged(nameof(HasOutput));
+                OnPropertyChanged(nameof(MasterMuted));
+                OnPropertyChanged(nameof(MasterMuteGlyph));
+                OnPropertyChanged(nameof(MasterVolumeText));
+                if (value is not null && DateTime.UtcNow - _lastMasterChange >= MasterGrace)
+                {
+                    _masterVolume = Math.Round(value.Volume * 100);
+                    OnPropertyChanged(nameof(MasterVolume));
+                    OnPropertyChanged(nameof(MasterVolumeText));
+                }
             }
+        }
+    }
+
+    // ------------------------------------------------------------------ Windows output: device, volume, mute
+
+    // While the slider is dragged, echoes of its earlier positions must not pull it back.
+    private static readonly TimeSpan MasterGrace = TimeSpan.FromMilliseconds(700);
+    private DateTime _lastMasterChange;
+    private double _masterVolume;
+    private OutputDevices _devices = new(Array.Empty<OutputDevice>(), null);
+
+    public bool HasOutput => Output is not null;
+
+    public bool MasterMuted => Output?.IsMuted == true;
+
+    public string MasterMuteGlyph => MasterMuted ? GlyphMuted : GlyphVolume;
+
+    /// <summary>The Windows volume, 0–100: what the keyboard's volume keys change.</summary>
+    public double MasterVolume
+    {
+        get => _masterVolume;
+        set
+        {
+            var clamped = Math.Clamp(Math.Round(value), 0, 100);
+            if (SetProperty(ref _masterVolume, clamped))
+            {
+                _lastMasterChange = DateTime.UtcNow;
+                OnPropertyChanged(nameof(MasterVolumeText));
+                _audio.SetOutputVolume((float)(clamped / 100));
+            }
+        }
+    }
+
+    public string MasterVolumeText => HasOutput ? $"{_masterVolume:0}%" : "—";
+
+    public IReadOnlyList<OutputDevice> OutputDevices => _devices.All;
+
+    public string? CurrentDeviceId => _devices.DefaultId;
+
+    public string OutputDeviceName => _devices.All.FirstOrDefault(d => d.Id == _devices.DefaultId)?.Name ?? "No output device";
+
+    private void SetDevices(OutputDevices devices)
+    {
+        _devices = devices;
+        OnPropertyChanged(nameof(OutputDevices));
+        OnPropertyChanged(nameof(CurrentDeviceId));
+        OnPropertyChanged(nameof(OutputDeviceName));
+        QueueRebuild();
+    }
+
+    /// <summary>Plays everything on this device, apart from apps that were given their own.</summary>
+    public void ChooseDefaultDevice(string id)
+    {
+        if (id != CurrentDeviceId)
+        {
+            Log.Info($"Default output device: {(Interop.AudioRouting.SetDefaultDevice(id) ? "changed" : "not changed")}");
+        }
+    }
+
+    /// <summary>The device a row's app was sent to; null while it follows the Windows default.</summary>
+    public string? DeviceOf(SessionViewModel session) =>
+        session.OutputPids.Select(Interop.AudioRouting.GetAppDevice).FirstOrDefault(id => id is not null);
+
+    /// <summary>Sends a row's app (for a tab: its whole browser) to a device, or back to the Windows default.</summary>
+    public void ChooseDevice(SessionViewModel session, string? id) =>
+        Log.Info($"Output device of {session.OutputOwner}: {(Interop.AudioRouting.SetAppDevice(session.OutputPids, id) ? "changed" : "not changed")}");
+
+    public void OpenSoundSettings()
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:sound") { UseShellExecute = true })?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Opening the Windows sound settings failed");
+        }
+    }
+
+    // ------------------------------------------------------------------ refresh
+
+    private void Refresh()
+    {
+        Log.Info("Refresh: listing everything again");
+        Sessions.Clear();
+        _byKey.Clear();
+        _unmatchedLogged.Clear();
+        _refreshRequested.Clear();
+        if (!_bridge.IsListening)
+        {
+            StartBridge(); // its port was taken when the widget started
+        }
+
+        _bridge.SendToAll(new { action = "requestSnapshot" });
+        _bridge.SendToAll(new { action = "refresh" }); // extensions before 1.6 ignore this one
+        _audio.Refresh();
+        _ = RefreshMediaAsync();
+        _lastRebuild = DateTime.MinValue;
+        QueueRebuild();
+    }
+
+    private async Task RefreshMediaAsync()
+    {
+        try
+        {
+            await _media.RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Refreshing the media sessions failed");
         }
     }
 
@@ -467,6 +598,8 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
     public string SystemSilentHint => $"{SystemSilentText}. Click: {SystemSilentAction}";
 
     public bool HasSessions => SessionCount > 0;
+
+    public bool NothingListed => SessionCount == 0;
 
     /// <summary>Show the compact pill instead of the full stack (collapsed, or idle with nothing playing).</summary>
     public bool ShowPill => IsCollapsed || SessionCount == 0;
@@ -494,7 +627,20 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
     public async Task InitializeAsync()
     {
         _audio.Start();
+        StartBridge();
 
+        try
+        {
+            await _media.InitializeAsync();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "GSMTC initialisation failed");
+        }
+    }
+
+    private void StartBridge()
+    {
         try
         {
             _bridge.Start(_settings.Current.BridgePort);
@@ -504,15 +650,6 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         {
             Log.Error(ex, "Bridge start failed");
             BridgeStatusText = $"Browser bridge offline (port {_settings.Current.BridgePort} unavailable)";
-        }
-
-        try
-        {
-            await _media.InitializeAsync();
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "GSMTC initialisation failed");
         }
     }
 
@@ -571,6 +708,9 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
             live.Add(vm.Key);
             ApplyTab(vm, tab);
             ApplyArtworkUrl(vm, tab.Artwork);
+            var stem = BrowserIdentity.ProcessStem(tab.Browser);
+            vm.OutputPids = audio.Where(a => a.ProcessName.Equals(stem, StringComparison.OrdinalIgnoreCase)).Select(a => a.ProcessId).Distinct().ToArray();
+            vm.OutputOwner = $"Play {tab.Browser} on (all its tabs)";
         }
 
         // 2) GSMTC sessions, except browsers already broken out per tab. A browser counts as covered only
@@ -675,6 +815,17 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         }
 
         _activityTimer.IsEnabled = _activity.Count > 0;
+
+        foreach (var vm in Sessions)
+        {
+            if (vm.Kind != SessionKind.BrowserTab)
+            {
+                vm.OutputPids = vm.Pids;
+                vm.OutputOwner = "Play this app on";
+            }
+
+            vm.CanChooseDevice = _devices.All.Count > 1 && vm.OutputPids.Count > 0;
+        }
 
         var removed = 0;
         for (var i = Sessions.Count - 1; i >= 0; i--)
@@ -838,6 +989,7 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         {
             TabSleep.Asleep => $"{site} • {tab.Browser} • sleeping tab",
             TabSleep.Waking => $"{site} • {tab.Browser} • waking…",
+            TabSleep.NeedsTab => $"{site} • {tab.Browser} • press Play to open the tab",
             _ when isCall => $"{meeting ?? site} • {tab.Browser} • call audio",
             _ => $"{site} • {tab.Browser}",
         };
@@ -961,6 +1113,7 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
     private void RaiseLayoutProperties()
     {
         OnPropertyChanged(nameof(HasSessions));
+        OnPropertyChanged(nameof(NothingListed));
         OnPropertyChanged(nameof(ShowPill));
         OnPropertyChanged(nameof(ShowPanel));
         OnPropertyChanged(nameof(ShowExpand));

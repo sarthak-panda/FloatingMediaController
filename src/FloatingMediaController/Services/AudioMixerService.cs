@@ -14,6 +14,12 @@ public sealed record AudioSessionSnapshot(
     bool IsMuted,
     bool IsActive);
 
+/// <summary>An output device that is plugged in and enabled.</summary>
+public sealed record OutputDevice(string Id, string Name);
+
+/// <summary>The output devices to choose from, and the one everything plays on by default.</summary>
+public sealed record OutputDevices(IReadOnlyList<OutputDevice> All, string? DefaultId);
+
 /// <summary>The default output device as a whole: what the keyboard's mute and volume keys change.</summary>
 public sealed record SystemOutput(bool IsMuted, float Volume)
 {
@@ -53,7 +59,31 @@ public sealed class AudioMixerService : IDisposable
     /// <summary>Raised on the audio worker thread when the default output's mute or volume changes (null: no output).</summary>
     public event Action<SystemOutput?>? OutputChanged;
 
+    /// <summary>Raised on the audio worker thread when an output device comes or goes, or another becomes the default.</summary>
+    public event Action<OutputDevices>? DevicesChanged;
+
     public void Start() => Post(Initialize);
+
+    /// <summary>Forgets every device and session and lists them again. Levels set from the widget are kept.</summary>
+    public void Refresh() => Post(() =>
+    {
+        ForgetAll();
+        _lastOutput = null;
+        RefreshDevices();
+    });
+
+    /// <summary>The volume of the default output device: the one the keyboard's volume keys change.</summary>
+    public void SetOutputVolume(float level) => Post(() =>
+    {
+        _output?.SetMasterVolumeLevelScalar(Math.Clamp(level, 0f, 1f), ref s_eventContext);
+        ReadOutput();
+    });
+
+    public void SetOutputMute(bool muted) => Post(() =>
+    {
+        _output?.SetMute(muted, ref s_eventContext);
+        ReadOutput();
+    });
 
     public void SetVolume(IReadOnlyCollection<uint> processIds, float level)
     {
@@ -199,7 +229,24 @@ public sealed class AudioMixerService : IDisposable
         }
 
         TrackDefaultOutput();
+        DevicesChanged?.Invoke(new OutputDevices(
+            _devices.Values.Select(d => new OutputDevice(d.Id, d.Name)).OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase).ToList(),
+            _outputId));
         QueueNotify();
+    }
+
+    private static string NameOf(IMMDevice device)
+    {
+        // PKEY_Device_FriendlyName: "Headphones (WH-1000XM4)".
+        var key = new PropertyKey { FormatId = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), PropertyId = 14 };
+        if (device.OpenPropertyStore(0 /* STGM_READ */, out var store) < 0 || store is null || store.GetValue(ref key, out var value) < 0)
+        {
+            return "Unknown device";
+        }
+
+        var name = value.Text;
+        PropVariant.PropVariantClear(ref value);
+        return string.IsNullOrWhiteSpace(name) ? "Unknown device" : name;
     }
 
     /// <summary>Follows the default output device (it changes when headphones are plugged in, for example).</summary>
@@ -281,7 +328,7 @@ public sealed class AudioMixerService : IDisposable
             Log.Info($"RegisterSessionNotification failed for {id}");
         }
 
-        _devices[id] = new DeviceEntry(id, device, manager, notification);
+        _devices[id] = new DeviceEntry(id, NameOf(device), device, manager, notification);
 
         // Enumerating once is also required before Windows starts delivering OnSessionCreated.
         if (manager.GetSessionEnumerator(out var enumerator) >= 0 && enumerator is not null)
@@ -515,7 +562,7 @@ public sealed class AudioMixerService : IDisposable
         });
     }
 
-    private void Cleanup()
+    private void ForgetAll()
     {
         ReleaseOutput();
         foreach (var key in _sessions.Keys.ToList())
@@ -527,7 +574,11 @@ public sealed class AudioMixerService : IDisposable
         {
             RemoveDevice(id);
         }
+    }
 
+    private void Cleanup()
+    {
+        ForgetAll();
         if (_enumerator is not null && _deviceClient is not null)
         {
             try
@@ -555,7 +606,7 @@ public sealed class AudioMixerService : IDisposable
 
     // ---------------------------------------------------------------- state holders
 
-    private sealed record DeviceEntry(string Id, IMMDevice Device, IAudioSessionManager2 Manager, SessionNotificationClient Notification);
+    private sealed record DeviceEntry(string Id, string Name, IMMDevice Device, IAudioSessionManager2 Manager, SessionNotificationClient Notification);
 
     private sealed class SessionEntry
     {

@@ -114,6 +114,7 @@ public class BridgeHandshakeTests
     [InlineData("{\"tabId\":1}", TabSleep.Awake)]
     [InlineData("{\"tabId\":1,\"asleep\":true}", TabSleep.Asleep)]
     [InlineData("{\"tabId\":1,\"asleep\":false,\"waking\":true}", TabSleep.Waking)]
+    [InlineData("{\"tabId\":1,\"asleep\":true,\"needsTab\":true}", TabSleep.NeedsTab)]
     [InlineData("{\"tabId\":1,\"asleep\":\"yes\"}", TabSleep.Awake)] // wrong type: ignored, not fatal
     public void ParseTab_ReadsSleepState(string json, TabSleep expected)
     {

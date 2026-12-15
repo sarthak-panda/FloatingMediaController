@@ -41,7 +41,26 @@ public partial class MainWindow : Window
 
         SourceInitialized += OnSourceInitialized;
         StateChanged += OnStateChanged;
-        Closing += (_, _) => SavePosition();
+        Closing += OnClosing;
+    }
+
+    private bool _allowClose;
+
+    /// <summary>The next Close really closes the window (the app exits, or replaces the window).</summary>
+    public void AllowClose() => _allowClose = true;
+
+    /// <summary>
+    /// Closing from outside the widget (the ✕ on its taskbar preview, Alt+F4) does what the widget's own close
+    /// button does: hide to the notification area, unless that setting is off.
+    /// </summary>
+    private void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        SavePosition();
+        if (!_allowClose && _viewModel.CloseToTray)
+        {
+            e.Cancel = true;
+            Dispatcher.BeginInvoke(() => _viewModel.CloseCommand.Execute(null));
+        }
     }
 
     /// <summary>The widget normally has no taskbar button; while minimized it gets one so it can be restored.</summary>
@@ -272,7 +291,8 @@ public partial class MainWindow : Window
 
     private void SavePosition()
     {
-        if (_hwnd == IntPtr.Zero || !NativeMethods.GetWindowRect(_hwnd, out var rect))
+        // A minimized window reports a place far off screen: keep the one saved when it was minimized.
+        if (_hwnd == IntPtr.Zero || NativeMethods.IsIconic(_hwnd) || !NativeMethods.GetWindowRect(_hwnd, out var rect))
         {
             return;
         }
@@ -348,6 +368,60 @@ public partial class MainWindow : Window
             Mouse.LeftButton == MouseButtonState.Released)
         {
             session.CommitSeek(slider.Value);
+        }
+    }
+
+    /// <summary>Mouse wheel over the Windows output row nudges the Windows volume by 5%.</summary>
+    private void OutputRow_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (_viewModel.HasOutput)
+        {
+            _viewModel.MasterVolume += e.Delta > 0 ? WheelStep : -WheelStep;
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>The output device's name: choose what everything plays on.</summary>
+    private void OutputDevice_Click(object sender, RoutedEventArgs e) =>
+        OpenDeviceMenu((FrameworkElement)sender, "Play everything on", null, _viewModel.CurrentDeviceId, id => _viewModel.ChooseDefaultDevice(id!));
+
+    /// <summary>A row's device button: choose what this app plays on.</summary>
+    private void RowDevice_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: SessionViewModel session } button)
+        {
+            OpenDeviceMenu(button, session.OutputOwner, "Windows default", _viewModel.DeviceOf(session), id => _viewModel.ChooseDevice(session, id));
+        }
+    }
+
+    private void OpenDeviceMenu(FrameworkElement anchor, string title, string? defaultEntry, string? current, Action<string?> choose)
+    {
+        var menu = new System.Windows.Controls.ContextMenu { PlacementTarget = anchor, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        menu.Items.Add(new System.Windows.Controls.MenuItem { Header = title, IsEnabled = false });
+        menu.Items.Add(new System.Windows.Controls.Separator());
+        if (defaultEntry is not null)
+        {
+            Add(defaultEntry, null);
+        }
+
+        foreach (var device in _viewModel.OutputDevices)
+        {
+            Add(device.Name, device.Id);
+        }
+
+        menu.Items.Add(new System.Windows.Controls.Separator());
+        var settings = new System.Windows.Controls.MenuItem { Header = "Windows sound settings…" };
+        settings.Click += (_, _) => _viewModel.OpenSoundSettings();
+        menu.Items.Add(settings);
+        menu.IsOpen = true;
+
+        void Add(string name, string? id)
+        {
+            // A text block, or WPF would read an underscore in a device's name as a shortcut key.
+            var item = new System.Windows.Controls.MenuItem { Header = new System.Windows.Controls.TextBlock { Text = name }, IsChecked = id == current };
+            System.Windows.Automation.AutomationProperties.SetName(item, name);
+            item.Click += (_, _) => choose(id);
+            menu.Items.Add(item);
         }
     }
 

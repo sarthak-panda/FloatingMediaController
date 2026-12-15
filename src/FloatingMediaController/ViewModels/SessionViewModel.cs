@@ -95,6 +95,12 @@ public sealed class SessionViewModel : ObservableObject
 
     public string? IconKey { get; set; }
 
+    /// <summary>The processes whose sound this row is: its app's, or for a tab its whole browser's.</summary>
+    public IReadOnlyCollection<uint> OutputPids { get; set; } = Array.Empty<uint>();
+
+    /// <summary>Title of the row's device menu.</summary>
+    public string OutputOwner { get; set; } = "Play on";
+
     // ---- bound state ----
 
     public ICommand TogglePlayCommand { get; }
@@ -104,6 +110,15 @@ public sealed class SessionViewModel : ObservableObject
     public ICommand PreviousCommand { get; }
 
     public ICommand NextCommand { get; }
+
+    private bool _canChooseDevice;
+
+    /// <summary>There is more than one output device, and Windows knows this row's sound.</summary>
+    public bool CanChooseDevice
+    {
+        get => _canChooseDevice;
+        set => SetProperty(ref _canChooseDevice, value);
+    }
 
     public bool CanSkipPrevious
     {

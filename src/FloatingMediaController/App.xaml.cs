@@ -70,6 +70,7 @@ public partial class App : Application
                 if (_settings.Current.CloseToTray)
                 {
                     HideToTray();
+                    ExplainHidingOnce();
                 }
                 else
                 {
@@ -214,6 +215,7 @@ public partial class App : Application
 
         var replacement = new MainWindow(_viewModel, _settings);
         MainWindow = replacement;
+        (old as MainWindow)?.AllowClose();
         old.Close(); // saves the position the new window restores
         replacement.Show();
         Log.Info($"Widget window recreated (acrylic={_settings.Current.AcrylicBackdrop})");
@@ -281,9 +283,30 @@ public partial class App : Application
         Log.Info("Widget hidden to the notification area");
     }
 
+    /// <summary>The first time the close button hides the widget: where it went, and how to get it back or quit.</summary>
+    private void ExplainHidingOnce()
+    {
+        if (_shell is null || _settings is null || _settings.Current.CloseHintShown)
+        {
+            return;
+        }
+
+        _settings.Current.CloseHintShown = true;
+        _settings.Save();
+        var back = _shell.RegisteredHotkey is { } key ? $"Press {key} or click this icon to bring it back." : "Click this icon to bring it back.";
+        _shell.ShowTrayNote("Floating Media Controller is still running", back + " To quit, right-click the icon and choose Exit.");
+    }
+
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+    {
+        (MainWindow as MainWindow)?.AllowClose(); // Windows is shutting down: don't hide instead of closing
+        base.OnSessionEnding(e);
+    }
+
     private void ExitApp()
     {
         _settingsWindow?.Close();
+        (MainWindow as MainWindow)?.AllowClose();
         MainWindow?.Close(); // ShutdownMode=OnMainWindowClose
     }
 
