@@ -421,6 +421,43 @@
 
   // ---------------------------------------------------------------- commands
 
+  /**
+   * The background reloaded this sleeping tab to play it. Starts the page's media if the page itself does not, and
+   * says what is in the way: "held" (the browser waits until the tab is shown), "blocked" (autoplay policy), "none".
+   */
+  function wakeMedia() {
+    scan(document);
+    if (pickPrimary()) {
+      lastReport = "";
+      report(true);
+      return;
+    }
+    const say = (status) => {
+      try {
+        chrome.runtime.sendMessage({ type: "fmc:wake", status }).catch(() => {});
+      } catch (_) {
+        /* extension reloaded */
+      }
+    };
+    const area = (el) => (el instanceof HTMLVideoElement ? el.clientWidth * el.clientHeight : 1);
+    const usable = [...tracked].filter((el) =>
+      (el.isConnected || detached.includes(el)) && !(el.muted && el.loop) &&
+      (el.currentSrc || el.src || el.srcObject || el.querySelector("source")));
+    const el = usable.find((e) => !e.paused) || usable.sort((a, b) => area(b) - area(a))[0];
+    if (!el) {
+      say("none");
+    } else if (!el.paused) {
+      say(el.readyState < HTMLMediaElement.HAVE_CURRENT_DATA ? "held" : "none");
+    } else {
+      try {
+        const p = el.play();
+        if (p && p.catch) p.catch((e) => say(e && e.name === "NotAllowedError" ? "blocked" : "none"));
+      } catch (_) {
+        say("none");
+      }
+    }
+  }
+
   function safePlay(el) {
     try {
       const p = el.play();
@@ -675,6 +712,11 @@
       scan(document);
       lastReport = "";
       report(true);
+      return;
+    }
+
+    if (msg.cmd === "wake") {
+      wakeMedia();
       return;
     }
 

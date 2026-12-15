@@ -81,8 +81,30 @@ public sealed class AppSettings
     /// <summary>Global shortcut ("Ctrl+Alt+M"); empty for none.</summary>
     public string Hotkey { get; set; } = FloatingMediaController.Infrastructure.Hotkey.Default;
 
-    /// <summary>The close button hides the widget to the notification area instead of exiting.</summary>
-    public bool CloseToTray { get; set; }
+    /// <summary>
+    /// The close button hides the widget to the notification area instead of exiting, so the global shortcut can
+    /// bring it back: once the app has exited, nothing is left to hear the shortcut.
+    /// </summary>
+    public bool CloseToTray { get; set; } = true;
+
+    /// <summary>The "still running" note was shown the first time the close button hid the widget.</summary>
+    public bool CloseHintShown { get; set; }
+
+    /// <summary>0: written before <see cref="CloseToTray"/> became the default.</summary>
+    public int SettingsVersion { get; set; }
+
+    /// <summary>
+    /// Brings settings from an older version up to date. Those files say CloseToTray = false because that was the
+    /// default, not because anyone chose it, so it is switched once; turning it off afterwards sticks.
+    /// </summary>
+    internal void Upgrade()
+    {
+        if (SettingsVersion < 1)
+        {
+            CloseToTray = true;
+            SettingsVersion = 1;
+        }
+    }
 }
 
 public sealed class SettingsService
@@ -121,6 +143,7 @@ public sealed class SettingsService
             service.Current.Opacity = Math.Clamp(double.IsNaN(service.Current.Opacity) ? 1 : service.Current.Opacity, 0.3, 1);
         }
 
+        service.Current.Upgrade();
         service.Current.Theme = ThemeService.Find(service.Current.Theme).Name;
         service.Current.Hotkey ??= string.Empty;
 

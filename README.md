@@ -10,6 +10,7 @@ A lightweight, always-on-top **floating desktop widget for Windows 10/11** that 
 ┌──────────────────────────────────────────────────┐
 │ ♪ Now Playing (3) ●      ⚙  ⏸  🔊  📌  ˄  —  ✕  │  ← Settings · Pause all · Mute all · Pin · Pill · Minimize · Close
 ├──────────────────────────────────────────────────┤
+│ [Speakers (Realtek) ▾] 🔊 ━━━━━━━━━●────  70% ⟳  │  ← Output device · Windows volume · Refresh
 │ [▶] Lo-fi beats to study to           ⏮ (⏸) ⏭  │
 │     YouTube • Edge                               │
 │     1:42 ━━━━━●─────────────────────── 3:00:00   │
@@ -32,7 +33,7 @@ A lightweight, always-on-top **floating desktop widget for Windows 10/11** that 
 | Individual browser tabs (Chrome, Edge, Brave, Opera, Vivaldi **and Firefox**, with the companion extension) | A content script follows `<video>`/`<audio>` events. A small page-world hook also reports media the page cannot see by itself: `new Audio()` that is never attached, and media inside **closed** shadow roots. Reports go over `ws://127.0.0.1:47321`. | `play()` / `pause()` · the site's own previous/next control (greyed out when the page has none, e.g. YouTube outside a playlist) · `currentTime` | YouTube is driven through its own player API, so its saved volume and UI stay in step. Other sites use `el.volume`, falling back to a Web Audio `GainNode` when allowed, or to holding the level against page resets for cross-origin media. The chosen level is re-applied to every new track. |
 | Local players with no system media controls (VLC 3, MPC-HC/BE, classic WMP, PotPlayer, foobar2000, AIMP…) | WASAPI session of a known player process | The player's own on-screen button through UI Automation, otherwise `WM_APPCOMMAND` to each of its windows | Core Audio session volume |
 
-**Sleeping tabs.** Browsers freeze or discard background tabs to save memory: Edge's *sleeping tabs*, Chrome's Memory Saver and tab freezing. A sleeping page runs no script, so its media cannot play. Meanwhile the browser's own system media entry can still claim to be "playing" while making no sound. The extension notices sleep three ways: the page's Page Lifecycle `freeze` event, the tab's `frozen`/`discarded` flags, and, failing both, a page that does not acknowledge a command within 1.5 s. The tab then stays in the widget as **"sleeping tab"**, paused, and the browser's own entry stays hidden. Volume and mute changes are remembered without waking it. **Play, Next/Previous or a seek wakes it**: the tab is reloaded in the background (it is not brought to the front), and its volume, mute and position are restored before the command runs. A tab that never comes back with media within 30 s is removed.
+**Sleeping tabs.** Browsers freeze or discard background tabs to save memory: Edge's *sleeping tabs*, Chrome's Memory Saver and tab freezing. A sleeping page runs no script, so its media cannot play. Meanwhile the browser's own system media entry can still claim to be "playing" while making no sound. The extension notices sleep three ways: the page's Page Lifecycle `freeze` event, the tab's `frozen`/`discarded` flags, and, failing both, a page that does not acknowledge a command within 1.5 s. The tab then stays in the widget as **"sleeping tab"**, paused, and the browser's own entry stays hidden. Volume and mute changes are remembered without waking it. So is a seek. **Play or Next/Previous wakes it**: the tab is reloaded in the background, and its volume, mute and position are restored before the command runs. Browsers don't let a *discarded* tab play until it has been on screen, so if the browser holds the playback back, the tab is shown for a moment and then the tab you were on comes back (the browser window itself isn't raised). If it still doesn't play (within 20 s, or about 3 s when the browser's autoplay rule is the reason), the row says *press Play to open the tab*, and the next Play brings that tab to the front for you.
 
 Why the extension? Windows puts *all* tabs of a browser into one audio session (`chrome.exe`), so the OS can't set volume per tab. With the extension connected, the browser's single system-media row is replaced by one row per playing tab. Without it, the widget falls back to that system-media row and per-app volume.
 
@@ -122,10 +123,13 @@ With the Firefox extension connected, Firefox's single system-media row is repla
 - **Progress bar**: click anywhere on it or drag the thumb to seek. It is hidden for live streams.
 - **⏮ / ⏭** follow what the source really offers and are greyed out otherwise.
 - **Mouse wheel** anywhere over a row changes that row's volume in 5% steps.
+- **Output device**: the line under the header shows what everything plays on. Click it to switch, like the Windows volume flyout; next to it are the Windows volume and mute. The communications device that calls use is left alone.
+- **Output device per app**: with more than one output device, each row gets a speaker button that sends just that app to another device. Windows remembers the choice. A browser is one app to Windows, so for a tab this moves **all** of that browser's tabs.
+- **Refresh ⟳** (also in the right-click menu and on the idle pill) forgets every row and looks for everything again: media sessions, apps, devices and browser tabs. It also reconnects tabs that lost the extension's script and removes rows with nothing behind them.
 - **Header**: Settings ⚙ · Pause all · Mute all · Pin (always on top) · Collapse to pill · Minimize to taskbar · Close. The dot next to the counter is green when a browser extension is connected; hover over it for details.
 - **Pill mode**: collapsed, or automatically when nothing is playing (a translucent idle pill). Double-click or ▾ to expand.
 - **Minimize to taskbar**: the widget gets a taskbar button only while minimized. Click it to bring the widget back.
-- **Right-click** anywhere for a quick menu: Settings…, Always on top, Collapse to pill, Minimize to taskbar, Hide to notification area, Show artwork, Start with Windows, Acrylic glass, Pause all, Mute all, Exit.
+- **Right-click** anywhere for a quick menu: Settings…, Refresh the list, Always on top, Collapse to pill, Minimize to taskbar, Hide to notification area, Show artwork, Start with Windows, Acrylic glass, Pause all, Mute all, Exit.
 - **Windows muted?** If Windows itself is muted (the keyboard's mute key) or its volume is at 0, nothing in the list can be heard, whatever its own level. The widget then says so at the top, with a button to unmute (or to set 20 % if the volume was at 0). The collapsed pill shows a crossed-out speaker that does the same. This follows the default output device. Some headsets and laptops mute in hardware without telling Windows; the widget can't see that.
 
 ### Settings
@@ -140,7 +144,7 @@ With the Firefox extension connected, Firefox's single system-media row is repla
 | **Acrylic glass** | See below. |
 | **Show other apps while they play sound** | Volume/mute rows for apps without media controls: WSL, virtual machines, call apps, games. |
 | **Always on top**, **Start with Windows** | *Start with Windows* is the same entry Settings › Apps › Startup shows. Switching it off there is respected, and the entry follows the exe when a newer copy runs. |
-| **Close button hides to the notification area** | ✕ hides the widget to a notification-area icon (click it, or *Show widget* in its menu, to bring it back) instead of exiting. |
+| **Close button hides to the notification area** | On by default. ✕ (also Alt+F4, or closing it from the taskbar) hides the widget to a notification-area icon: the shortcut, a click on the icon or *Show widget* in its menu brings it back, and *Exit* in either menu quits. Off: ✕ exits, and the shortcut can't bring the widget back. Versions before this one had it off; it is switched on once when you update. |
 | **Global shortcut** | *Change*, then press the combination; *Clear* turns it off. |
 
 ### Global shortcut
@@ -153,7 +157,7 @@ Works from any app, by the widget's state:
 | minimized, or hidden to the notification area | brings it back and focuses it |
 | on screen, collapsed to its pill | doesn't toggle anything: the widget **glows** in the theme's accent for a moment and comes to the front without taking focus, so you can find it |
 
-A combination must include Ctrl, Alt or Win (F13–F24 may stand alone). Combinations Windows reserves (Alt+Tab, Ctrl+Esc, Ctrl+Alt+Del, Win+L) are refused. If another app already owns the combination, the panel says so in red and keeps the previous shortcut. The widget can only answer while it is running: after **Exit** nothing listens, so use *Close button hides to the notification area* if you want ✕ to keep it reachable.
+A combination must include Ctrl, Alt or Win (F13–F24 may stand alone). Combinations Windows reserves (Alt+Tab, Ctrl+Esc, Ctrl+Alt+Del, Win+L) are refused. If another app already owns the combination, the panel says so in red and keeps the previous shortcut. The widget can only answer while it is running: ✕ only hides it, so the shortcut still works, but after **Exit** nothing listens.
 
 ### Other sources
 
@@ -186,7 +190,7 @@ Set `"BridgePort"` in `settings.json` and the `PORT` constant at the top of `ext
 Extension → widget (JSON text frames):
 
 ```jsonc
-{ "type": "hello", "browser": "Chrome", "version": "1.5.0" }
+{ "type": "hello", "browser": "Chrome", "version": "1.6.0" }
 { "type": "snapshot", "tabs": [ Tab, … ] }
 { "type": "tab", "tab": Tab }
 { "type": "tabRemoved", "tabId": 123 }
@@ -194,6 +198,7 @@ Extension → widget (JSON text frames):
 // Tab = { tabId, frameId, title, artist, url, favIconUrl, paused, volume (0–1), muted,
 //         position (s), duration (s, null for live), canPrevious, canNext,
 //         asleep (frozen/discarded, paused until woken), waking (being reloaded to run a command),
+//         needsTab (would not play in the background: the next play brings the tab to the front),
 //         artwork (http(s) or data: image URL, or null), kind ("media" | "call": WebRTC stream or meeting site) }
 // favIconUrl is the site's own icon as a PNG data: URL when the browser can provide one (Chromium "favicon"
 // permission), so sites with SVG icons or none in the tab strip still show their own icon.
@@ -227,10 +232,12 @@ Widget → extension:
   - 5,000 commands arrive in order. An extension that stops reading hits the queue bound instead of growing memory.
   - The connection and tab limits hold.
 - **UI Automation tests** (`PlayerCommanderTests`): a stand-in player window gets its own button clicked, or `WM_APPCOMMAND` when it has none.
-- **Feature tests** (`FeatureTests`): shortcut parsing, validation and round-trips; source classification (call apps, WSL vs Remote Desktop `msrdc`, VMs, players); meeting-site detection; which artwork URLs are accepted (no `file:`, `javascript:`, `blob:` or SVG); that every theme defines every brush the XAML uses; settings defaults.
+- **Feature tests** (`FeatureTests`): shortcut parsing, validation and round-trips; source classification (call apps, WSL vs Remote Desktop `msrdc`, VMs, players); meeting-site detection; which artwork URLs are accepted (no `file:`, `javascript:`, `blob:` or SVG); that every theme defines every brush the XAML uses; settings defaults and the one-time switch of the close button; output device ids.
 
 **Live checks on the running widget** (driven from outside the app, with real key presses and UI Automation):
-- Global shortcut: 12/12 alternating presses minimized and restored correctly; 3/3 presses on the collapsed pill glowed and left it on screen; with ✕ set to hide to the notification area, the shortcut brought it back.
+- Global shortcut: 12/12 alternating presses minimized and restored correctly; 3/3 presses on the collapsed pill glowed and left it on screen; with ✕ set to hide to the notification area, the shortcut brought it back, also after closing the minimized widget from the taskbar.
+- Output devices: the Windows volume and mute controls changed Windows itself. Sending one (silent) app to a device, reading that back and returning it to the default worked, and an unknown device was refused. The test PC has a single output device, so **hearing sound move from one device to another was not tested**.
+- Refresh: rows of apps, media sessions and tabs all came back. With the extension in Chrome and Edge, a tab whose script had gone was listed again and a row with nothing behind it disappeared.
 - Conflict: with another process holding Ctrl+Alt+M first, registration failed with "already used" and the widget kept running.
 - Settings: theme, opacity, artwork and shortcut changed in `settings.json` were applied after a restart. A theme picked in the panel applied live to every element and was saved. 60 % opacity measured as 57 % brightness against black.
 - Sources: Media Player, legacy Windows Media Player, WSL (`paplay` through WSLg), a stand-in `Zoom.exe` and a generic app each got the expected row; *Pause all* left the call and the generic app alone.
@@ -243,6 +250,8 @@ Widget → extension:
 - stopped in the debugger, so there was no event and no flag at all
 
 In every case, a volume change while asleep was kept without waking the tab. Play then woke it in about a second, at the same position and the new volume. Since then, a tab that gives no answer while the browser says it is awake is taken to be busy for up to 15 seconds before it is woken: waking reloads the page, and a slow page lost its place that way.
+
+With **real YouTube tabs** in Chrome and Edge, a frozen tab played again about 2 s after Play, and a discarded one, which the browser holds until it has been shown, after about 6 s, with the previous tab in front again. A page blocked by the autoplay rule and a page that no longer had any media both ended at *press Play to open the tab*.
 
 The extension was also exercised in **headless Edge and Firefox** against a fake bridge, with these cases:
 - detached `new Audio()`
@@ -315,7 +324,7 @@ The tag (without the `v`) becomes the assembly version. Dependabot keeps actions
 
 ## Compatibility
 
-Tested on Windows 11 (December 2026) with extension 1.5.0 (desktop sources and call audio: 1.4.0). *Verified* means exercised end-to-end here, by automation or by hand; *expected* means it relies on the same mechanism as a verified case but couldn't be run here.
+Tested on Windows 11 (December 2026) with extension 1.5.0, and a selection again with 1.6.0 (desktop sources and call audio: 1.4.0). *Verified* means exercised end-to-end here, by automation or by hand; *expected* means it relies on the same mechanism as a verified case but couldn't be run here.
 
 | Browser | Status |
 |---|---|
@@ -396,6 +405,7 @@ Most of these probably behave like the tested ones, since browsers give them the
 | Layer | What depends on it | Likely to break? | If it breaks |
 |---|---|---|---|
 | **Windows APIs**: system media sessions, Core Audio, UI Automation, tray, hotkey | Everything on the desktop side | Rarely | Affects many sources at once. It has happened: some Windows builds stopped handing out `ISimpleAudioVolume`, so there is a fallback. |
+| **Undocumented Windows interfaces** (`AudioRouting.cs`): switching the default output device, output device per app | Only those two features. Windows offers no public API for them; EarTrumpet relies on the same ones | With a major Windows update | Choosing a device does nothing (the log says why); *Windows sound settings…* in the same menu still works |
 | **Web standards**: `<video>`/`<audio>`, Media Session, WebSocket | Tab detection, play/pause, seek, volume, titles, artwork on any site | Rarely | Affects tabs on many sites |
 | **Browser extension platform**: Manifest V3, sleeping tabs, autoplay rules | The extension in every browser | Now and then | Browsers fall back to one row each, with one volume for the whole browser |
 | **How a site uses its player**: replacing videos, resetting volume, autoplaying in background tabs | Correct rows and a steady volume | Now and then | Wrong or duplicate rows, or the volume jumping, on that site |
@@ -437,7 +447,7 @@ CI covers the widget with unit tests and the extension with test pages in a real
 These are platform limits rather than gaps in the widget:
 
 - **Pure Web Audio playback has no media element.** Some games and DAWs play through `AudioBufferSourceNode` or `OscillatorNode` with no `<audio>`/`<video>` at all, so there is nothing per-tab to control. Such tabs fall back to the browser's own system-media row and per-app volume.
-- **Waking a sleeping tab reloads it.** Page state other than the media position is lost, as when the browser restores a discarded tab. If the browser's autoplay policy blocks sound on that site, the tab wakes but stays paused: press play once more, or click in the tab. Sites you play media on regularly, such as YouTube, are allowed to autoplay.
+- **Waking a sleeping tab reloads it.** Page state other than the media position is lost, as when the browser restores a discarded tab. If the browser's autoplay policy blocks sound on that site, the row says *press Play to open the tab*, and there it takes a click on the page's own play button. Sites you play media on regularly, such as YouTube, are allowed to autoplay.
 - **Already-open tabs at install time.** In tabs open before the extension was installed or updated, closed shadow roots created earlier, and `new Audio()` started earlier, are found once they next play. Reload the tab to be sure.
 - **Firefox signing.** Release Firefox only keeps signed add-ons installed. See [Firefox](#firefox-128-or-later) for signing it for yourself.
 - **Pages that keep resetting volume.** For cross-origin media the widget re-applies your level whenever the page resets it, but only up to six times in three seconds. After that the page's level is shown, so the two never loop. Same-origin, `blob:` and CORS media use a Web Audio gain instead, which pages can't override. Cross-origin media can't use it, because browsers silence such audio when it's routed through Web Audio.
@@ -447,3 +457,4 @@ These are platform limits rather than gaps in the widget:
 - **Call detection** is by app (known call apps) and, in a browser, by a WebRTC stream played through a media element or a meeting site's address. A call app that isn't in the list shows as an ordinary app (still volume/mute only, since it has no media controls).
 - **Not every website has been tested.** Some block automated browsers or need an account (Gaana, JioSaavn, Netflix, the full Spotify player…). [Websites](#websites) lists what was tested, function by function, and what wasn't.
 - **The global shortcut needs the widget running.** After *Exit* nothing can answer it.
+- **No equalizer, left/right balance or volume above 100 %.** Windows has no per-app controls for these; apps that offer them install an audio driver or process the sound themselves.

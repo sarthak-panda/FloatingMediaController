@@ -19,8 +19,8 @@ public sealed class ShellHost : IDisposable
     private const uint MOD_NOREPEAT = 0x4000;
     private const int ERROR_HOTKEY_ALREADY_REGISTERED = 1409;
 
-    private const uint NIM_ADD = 0, NIM_DELETE = 2, NIM_SETVERSION = 4;
-    private const uint NIF_MESSAGE = 0x1, NIF_ICON = 0x2, NIF_TIP = 0x4;
+    private const uint NIM_ADD = 0, NIM_MODIFY = 1, NIM_DELETE = 2, NIM_SETVERSION = 4;
+    private const uint NIF_MESSAGE = 0x1, NIF_ICON = 0x2, NIF_TIP = 0x4, NIF_INFO = 0x10;
     private const uint MenuOpen = 1, MenuExit = 2;
 
     private readonly HwndSource _source;
@@ -121,6 +121,22 @@ public sealed class ShellHost : IDisposable
             data.uVersion = 4; // NOTIFYICON_VERSION_4
             Shell_NotifyIcon(NIM_SETVERSION, ref data);
         }
+    }
+
+    /// <summary>Shows a Windows notification from the notification-area icon (which must be visible).</summary>
+    public void ShowTrayNote(string title, string text)
+    {
+        if (!_trayVisible)
+        {
+            return;
+        }
+
+        var data = NewData();
+        data.uFlags = NIF_INFO;
+        data.szInfoTitle = title;
+        data.szInfo = text;
+        data.dwInfoFlags = 0x1 | 0x10; // NIIF_INFO | NIIF_NOSOUND
+        Shell_NotifyIcon(NIM_MODIFY, ref data);
     }
 
     public void HideTrayIcon()

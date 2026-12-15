@@ -34,6 +34,9 @@ public enum TabSleep
     Awake,
     Asleep,
     Waking,
+
+    /// <summary>It would not play in the background: the next Play brings the tab to the front.</summary>
+    NeedsTab,
 }
 
 public sealed record BridgeState(IReadOnlyList<BrowserTabSnapshot> Tabs, IReadOnlyList<string> ConnectedBrowsers)
@@ -99,6 +102,15 @@ public sealed class BrowserBridgeServer : IDisposable
         }
 
         return connection.Enqueue(JsonSerializer.Serialize(payload));
+    }
+
+    /// <summary>Queues a JSON command for every connected extension.</summary>
+    public void SendToAll(object payload)
+    {
+        foreach (var id in _connections.Keys)
+        {
+            Send(id, payload);
+        }
     }
 
     private async Task AcceptLoopAsync(TcpListener listener, CancellationToken ct)
@@ -348,7 +360,7 @@ public sealed class BrowserBridgeServer : IDisposable
             // Extensions before 1.2 do not report these; keep their buttons enabled.
             GetBool(element, "canPrevious", true),
             GetBool(element, "canNext", true),
-            GetBool(element, "waking", false) ? TabSleep.Waking : GetBool(element, "asleep", false) ? TabSleep.Asleep : TabSleep.Awake,
+            GetBool(element, "waking", false) ? TabSleep.Waking : GetBool(element, "needsTab", false) ? TabSleep.NeedsTab : GetBool(element, "asleep", false) ? TabSleep.Asleep : TabSleep.Awake,
             ImageUrl(GetString(element, "artwork")),
             string.Equals(GetString(element, "kind"), "call", StringComparison.Ordinal));
     }

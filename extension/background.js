@@ -11,7 +11,9 @@ const MAX_BACKOFF_MS = 15000;
 const RECONNECT_ALARM = "fmc-reconnect";
 const ACK_MS = 1500; // a page that has not answered a command by then may not be running (frozen / sleeping)
 const BUSY_MS = 15000; // …but if the browser says the tab is awake, it is more likely busy: give it this long
-const WAKE_TIMEOUT_MS = 30000; // a woken tab that shows no media by then is dropped
+const WAKE_TIMEOUT_MS = 20000; // a woken tab that has not started by then needs the user to look at it
+const WAKE_PROBE_MS = 1000; // how often a waking page is asked to start its media
+const HELD_PROBES = 3; // act after this many "the browser holds / blocks my playback" answers
 
 /** @type {WebSocket | null} */
 let socket = null;
@@ -22,11 +24,12 @@ let browserName = "Chrome";
 const browserReady = detectBrowser().then((name) => (browserName = name));
 
 /**
- * tabId -> { frames: Map<frameId, state>, title, url, favIconUrl, asleep, waking, pending }
+ * tabId -> { frames: Map<frameId, state>, title, url, favIconUrl, asleep, waking, pending, needsTab }
  * state = { paused, volume, muted, mediaTitle, artist, ts }
  * asleep:  the page is frozen or discarded, so its media cannot play; the row stays, as a sleeping tab.
- * waking:  { intent, timer } while a sleeping tab is reloaded to carry out a command.
- * pending: level changes made while asleep, applied when the tab next wakes.
+ * waking:  { intent, timer, probe, held, shownOver, opened } while a sleeping tab is reloaded to carry out a command.
+ * pending: level and position changes made while asleep, applied when the tab next wakes.
+ * needsTab: waking it in the background did not get it playing; the next Play opens the tab itself.
  */
 const tabs = new Map();
 
@@ -250,6 +253,7 @@ function toWire(tabId, entry) {
     canNext: !!s.canNext,
     asleep: !!entry.asleep && !entry.waking,
     waking: !!entry.waking,
+    needsTab: !!entry.needsTab && !entry.waking,
     artwork: s.artwork || null,
     kind: s.kind === "call" ? "call" : "media",
   };
@@ -288,7 +292,36 @@ async function requestReportsFromAllTabs() {
 }
 
 function dropTab(tabId) {
+  const entry = tabs.get(tabId);
+  if (entry && entry.waking) stopWaking(tabId, entry);
   if (tabs.delete(tabId)) sendRemoved(tabId);
+}
+
+/** The widget's Refresh: look at every tab again, reconnect pages that lost their script, drop rows with nothing behind them. */
+async function refreshAll() {
+  const started = Date.now();
+  await sweepTabs();
+  const all = await chrome.tabs.query({ url: ["http://*/*", "https://*/*", "file:///*"] }).catch(() => []);
+  await Promise.all(all.map(async (tab) => {
+    if (tab.id === undefined || tab.id < 0 || isAsleep(tab)) return;
+    const ask = { type: "fmc:cmd", cmd: "report" };
+    if ((await deliver(tab.id, ask)) !== "gone") return;
+    try {
+      await injectInto(tab.id);
+      await deliver(tab.id, ask);
+    } catch (_) {
+      /* a page scripts cannot run in */
+    }
+  }));
+  await new Promise((resolve) => setTimeout(resolve, 500)); // the reports themselves arrive as separate messages
+  for (const [tabId, entry] of [...tabs]) {
+    if (entry.asleep || entry.waking) continue;
+    for (const [frameId, state] of [...entry.frames]) if (state.ts < started) entry.frames.delete(frameId);
+    if (entry.frames.size === 0) {
+      dropTab(tabId); // awake, and no page in it has media any more
+    }
+  }
+  sendSnapshot();
 }
 
 // Reports from content scripts (one per frame).
@@ -298,6 +331,10 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
     markAsleep(sender.tab.id);
     return;
   }
+  if (msg.type === "fmc:wake") {
+    onWakeStatus(sender.tab.id, msg.status);
+    return;
+  }
   if (msg.type !== "fmc:state") return;
   const tabId = sender.tab.id;
   const frameId = sender.frameId || 0;
@@ -305,8 +342,8 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
   let entry = tabs.get(tabId);
 
   // While a sleeping tab reloads, the old page unloading and the new one starting say "no media":
-  // keep the row until the media is back (or the wake times out).
-  if (!state.hasMedia && entry && entry.waking) return;
+  // keep the row until the media is back (or the wake times out). Likewise for one waiting to be opened.
+  if (!state.hasMedia && entry && (entry.waking || entry.needsTab)) return;
 
   if (!state.hasMedia) {
     if (entry && entry.frames.delete(frameId)) {
@@ -326,13 +363,14 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
     entry.frames.clear();
     if (entry.waking) {
       intent = entry.waking.intent;
-      clearTimeout(entry.waking.timer);
+      stopWaking(tabId, entry);
     } else if (entry.pending) {
       intent = { ...entry.pending, play: undefined }; // woken by the user: only re-apply level changes
     }
     entry.asleep = false;
     entry.waking = null;
     entry.pending = null;
+    entry.needsTab = false;
   }
   entry.title = sender.tab.title;
   entry.url = sender.tab.url;
@@ -402,7 +440,7 @@ function intentFor(msg, entry) {
  */
 function commandAsleep(tabId, entry, msg) {
   const intent = intentFor(msg, entry);
-  const needsPage = !!intent.play || !!intent.skip || msg.action === "seek";
+  const needsPage = !!intent.play || !!intent.skip; // a seek is kept like a level: it applies when the tab next plays
   const primary = primaryFrame(entry);
   if (primary) {
     if (msg.action === "setVolume") primary.state.volume = intent.volume;
@@ -413,19 +451,83 @@ function commandAsleep(tabId, entry, msg) {
   if (entry.waking) {
     entry.waking.intent = intent;
   } else if (needsPage) {
-    entry.pending = null;
-    entry.waking = {
-      intent,
-      timer: setTimeout(() => {
-        const e = tabs.get(tabId);
-        if (e && e.waking) dropTab(tabId); // never came back with media: don't leave a ghost
-      }, WAKE_TIMEOUT_MS),
-    };
-    chrome.tabs.reload(tabId).catch(() => dropTab(tabId));
+    wake(tabId, entry, intent);
   } else {
     entry.pending = intent;
   }
   sendTab(tabId);
+}
+
+/**
+ * Gets a sleeping tab running and playing. Browsers hold the playback of a tab that was discarded until it has
+ * been on screen, and a reloaded page may wait for a click: so the page is asked to start its media, the tab is
+ * shown for a moment if the browser holds it back, and if that fails too the widget is told (needsTab) rather than
+ * left "waking". The next Play then opens the tab for the user.
+ */
+function wake(tabId, entry, intent) {
+  const opened = !!entry.needsTab;
+  entry.pending = null;
+  entry.needsTab = false;
+  const waking = { intent, held: 0, shownOver: null, opened };
+  entry.waking = waking;
+  waking.timer = setTimeout(() => giveUpWaking(tabId, entry, waking), WAKE_TIMEOUT_MS);
+  waking.probe = setInterval(() => {
+    if (tabs.get(tabId) !== entry || entry.waking !== waking) clearInterval(waking.probe);
+    else if (waking.intent.play) chrome.tabs.sendMessage(tabId, { type: "fmc:cmd", cmd: "wake" }).catch(() => {});
+  }, WAKE_PROBE_MS);
+  if (opened) {
+    chrome.tabs.update(tabId, { active: true })
+      .then((tab) => chrome.windows.update(tab.windowId, { focused: true }))
+      .catch(() => dropTab(tabId));
+  } else {
+    chrome.tabs.reload(tabId).catch(() => dropTab(tabId));
+  }
+}
+
+/** The tab did not start playing: say so, or, if the user already has it in front of them, let it go. */
+function giveUpWaking(tabId, entry, waking) {
+  if (tabs.get(tabId) !== entry || entry.waking !== waking) return;
+  if (waking.opened) {
+    dropTab(tabId); // it has no media: don't leave a ghost
+    return;
+  }
+  stopWaking(tabId, entry);
+  entry.waking = null;
+  entry.asleep = true;
+  entry.needsTab = !!(waking.intent.play || waking.intent.skip);
+  entry.pending = { ...waking.intent, play: undefined, skip: undefined };
+  sendTab(tabId);
+}
+
+/** Ends a wake, however it went, and goes back to the tab the user was on if this one was shown over it. */
+function stopWaking(tabId, entry) {
+  const { timer, probe, shownOver } = entry.waking;
+  clearTimeout(timer);
+  clearInterval(probe);
+  if (shownOver === null) return;
+  setTimeout(async () => {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (tab && tab.active) chrome.tabs.update(shownOver, { active: true }).catch(() => {}); // unless the user moved on
+  }, 800);
+}
+
+/** A waking page says why its media is not playing yet. */
+async function onWakeStatus(tabId, status) {
+  const entry = tabs.get(tabId);
+  const waking = entry && entry.waking;
+  if (!waking || waking.opened || waking.shownOver !== null || (status !== "held" && status !== "blocked")) return;
+  waking.held += 1;
+  if (waking.held !== HELD_PROBES) return;
+  if (status === "blocked") {
+    giveUpWaking(tabId, entry, waking); // autoplay with sound is off for this site: it takes a click in the page
+    return;
+  }
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab || tab.active) return; // already in front of its window: showing it changes nothing
+  const [front] = await chrome.tabs.query({ windowId: tab.windowId, active: true }).catch(() => []);
+  if (!front || entry.waking !== waking) return;
+  waking.shownOver = front.id;
+  chrome.tabs.update(tabId, { active: true }).catch(() => {});
 }
 
 /**
@@ -479,7 +581,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   }
   const entry = tabs.get(tabId);
   if (!entry) return;
-  if (changeInfo.status === "loading" && changeInfo.url && changeInfo.url !== entry.url) {
+  if (changeInfo.status === "loading" && changeInfo.url && changeInfo.url !== entry.url && !entry.waking) {
     // The URL changed. For a full navigation the old page's media is gone, but single-page apps such as
     // YouTube also change the URL while the same video keeps playing, and their content script only
     // reports again when the media state changes. So drop the tab, then ask the page to report afresh:
@@ -505,6 +607,10 @@ function handleCommand(msg) {
   if (msg.action === "requestSnapshot") {
     sendSnapshot();
     requestReportsFromAllTabs();
+    return;
+  }
+  if (msg.action === "refresh") {
+    refreshAll();
     return;
   }
   if (!COMMANDS.has(msg.action) || typeof msg.tabId !== "number") return;

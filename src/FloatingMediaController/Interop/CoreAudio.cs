@@ -99,13 +99,47 @@ internal interface IMMDevice
     int Activate(ref Guid iid, int clsCtx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object? instance);
 
     [PreserveSig]
-    int OpenPropertyStore(int access, out IntPtr properties);
+    int OpenPropertyStore(int access, out IPropertyStore? properties);
 
     [PreserveSig]
     int GetId([MarshalAs(UnmanagedType.LPWStr)] out string? id);
 
     [PreserveSig]
     int GetState(out uint state);
+}
+
+[ComImport]
+[Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IPropertyStore
+{
+    [PreserveSig]
+    int GetCount(out uint count);
+
+    [PreserveSig]
+    int GetAt(uint index, out PropertyKey key);
+
+    [PreserveSig]
+    int GetValue(ref PropertyKey key, out PropVariant value);
+}
+
+/// <summary>A PROPVARIANT, as far as reading a string from it goes.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct PropVariant
+{
+    private const ushort VT_LPWSTR = 31;
+
+    public ushort Type;
+    public ushort Reserved1;
+    public ushort Reserved2;
+    public ushort Reserved3;
+    public IntPtr Value;
+    public IntPtr Value2;
+
+    public readonly string? Text => Type == VT_LPWSTR ? Marshal.PtrToStringUni(Value) : null;
+
+    [DllImport("ole32.dll")]
+    public static extern int PropVariantClear(ref PropVariant value);
 }
 
 [ComImport]

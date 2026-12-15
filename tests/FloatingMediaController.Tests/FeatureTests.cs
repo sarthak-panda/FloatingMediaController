@@ -199,8 +199,38 @@ public class ThemeTests
         Assert.True(s.ShowOtherApps);
         Assert.Equal("Ctrl+Alt+M", s.Hotkey);
         Assert.Equal("Midnight", s.Theme);
-        Assert.False(s.CloseToTray);
+        Assert.True(s.CloseToTray); // or the shortcut could not bring a closed widget back
     }
+
+    [Fact]
+    public void Settings_FromBeforeCloseToTrayWasTheDefault_AreSwitchedOnce()
+    {
+        var old = System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{\"CloseToTray\":false,\"Theme\":\"Light\"}")!;
+        old.Upgrade();
+        Assert.True(old.CloseToTray);
+
+        old.CloseToTray = false; // now the user's own choice
+        var again = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(System.Text.Json.JsonSerializer.Serialize(old))!;
+        again.Upgrade();
+        Assert.False(again.CloseToTray);
+    }
+}
+
+public class AudioRoutingTests
+{
+    private const string Id = "{0.0.0.00000000}.{d4b7ad4a-0000-0000-0000-000000000000}";
+
+    [Fact]
+    public void PolicyId_RoundTrips() =>
+        Assert.Equal(Id, Interop.AudioRouting.FromPolicyId(Interop.AudioRouting.ToPolicyId(Id)));
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public void NoPolicyId_MeansTheWindowsDefault(string? text) => Assert.Null(Interop.AudioRouting.FromPolicyId(text));
+
+    [Fact]
+    public void NoProcess_IsNotASuccess() => Assert.False(Interop.AudioRouting.SetAppDevice(Array.Empty<uint>(), null));
 }
 
 public class TitleTests

@@ -34,6 +34,28 @@ public sealed class MediaSessionService : IDisposable
     /// <summary>Raised (coalesced, on a background thread) whenever any session changes.</summary>
     public event Action<IReadOnlyList<MediaSessionSnapshot>>? SessionsUpdated;
 
+    /// <summary>Asks Windows for the media sessions afresh, keeping nothing from before.</summary>
+    public async Task RefreshAsync()
+    {
+        if (_manager is { } old)
+        {
+            old.SessionsChanged -= OnSessionsChanged;
+            old.CurrentSessionChanged -= OnCurrentSessionChanged;
+        }
+
+        lock (_gate)
+        {
+            foreach (var tracker in _trackers)
+            {
+                tracker.Detach();
+            }
+
+            _trackers = new List<SessionTracker>();
+        }
+
+        await InitializeAsync();
+    }
+
     public async Task InitializeAsync()
     {
         _manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();

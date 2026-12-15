@@ -97,6 +97,9 @@
                     <DockPanel x:Name="VolumeRow" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Margin="-4,2,0,0">
                         <Button DockPanel.Dock="Left" Style="{StaticResource IconButton}" Width="24" Height="22" FontSize="12"
                                 Command="{Binding ToggleMuteCommand}" Content="{Binding MuteGlyph}" ToolTip="Mute / unmute" />
+                        <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="24" Height="22" FontSize="12" Margin="2,0,0,0"
+                                Click="RowDevice_Click" Content="&#xE7F5;" ToolTip="Choose the output device"
+                                Visibility="{Binding CanChooseDevice, Converter={StaticResource BoolToVisibility}}" />
                         <TextBlock DockPanel.Dock="Right" Width="36" TextAlignment="Right" VerticalAlignment="Center"
                                    FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding VolumeText}" />
                         <Slider x:Name="VolumeSlider" Margin="4,0,0,0" VerticalAlignment="Center"
@@ -150,6 +153,7 @@
 
         <ContextMenu x:Key="WidgetMenu">
             <MenuItem Header="Settings…" Command="{Binding OpenSettingsCommand}" />
+            <MenuItem Header="Refresh the list" Command="{Binding RefreshCommand}" />
             <Separator />
             <MenuItem Header="Always on top" IsCheckable="True" IsChecked="{Binding IsPinned, Mode=TwoWay}" />
             <MenuItem Header="Collapse to pill" IsCheckable="True" IsChecked="{Binding IsCollapsed, Mode=TwoWay}" />
@@ -198,7 +202,7 @@
                             <Button Style="{StaticResource IconButton}" Command="{Binding TogglePinCommand}" Content="{Binding PinGlyph}" ToolTip="{Binding PinToolTip}" />
                             <Button Style="{StaticResource IconButton}" Command="{Binding ToggleCollapseCommand}" Content="&#xE70E;" ToolTip="Collapse to pill" />
                             <Button Style="{StaticResource IconButton}" Content="&#xE921;" ToolTip="Minimize to taskbar" Click="MinimizeToTaskbar_Click" />
-                            <Button Style="{StaticResource IconButton}" Command="{Binding CloseCommand}" Content="&#xE8BB;" FontSize="10" ToolTip="Close" />
+                            <Button Style="{StaticResource IconButton}" Command="{Binding CloseCommand}" Content="&#xE8BB;" FontSize="10" ToolTip="{Binding CloseToolTip}" />
                         </StackPanel>
 
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -238,6 +242,29 @@
                                        AutomationProperties.LiveSetting="Polite" />
                         </DockPanel>
                     </Border>
+
+                    <!-- Windows itself: the output device (click to switch), its volume, and Refresh. -->
+                    <DockPanel Margin="12,3,6,1" Background="Transparent" PreviewMouseWheel="OutputRow_PreviewMouseWheel">
+                        <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="24" Command="{Binding RefreshCommand}"
+                                Content="&#xE72C;" ToolTip="Refresh: look for everything again" />
+                        <Button DockPanel.Dock="Left" Style="{StaticResource TextButton}" Width="136" Margin="-6,0,0,0" Padding="6,3" HorizontalContentAlignment="Stretch"
+                                Click="OutputDevice_Click" AutomationProperties.Name="{Binding OutputDeviceName, StringFormat=Output device: {0}}">
+                            <Button.ToolTip>
+                                <TextBlock Text="{Binding OutputDeviceName, StringFormat=Everything plays on {0}. Click to change.}" />
+                            </Button.ToolTip>
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" Text="&#xE70D;" FontFamily="{StaticResource IconFont}" FontSize="8" Margin="5,0,0,0" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding OutputDeviceName}" FontSize="11" FontWeight="Normal" TextTrimming="CharacterEllipsis" />
+                            </DockPanel>
+                        </Button>
+                        <Button DockPanel.Dock="Left" Style="{StaticResource IconButton}" Width="24" Height="22" Margin="4,0,0,0" Command="{Binding ToggleMasterMuteCommand}"
+                                Content="{Binding MasterMuteGlyph}" ToolTip="Mute / unmute Windows" />
+                        <TextBlock DockPanel.Dock="Right" Width="36" TextAlignment="Right" VerticalAlignment="Center" FontSize="11"
+                                   Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding MasterVolumeText}" />
+                        <Slider Style="{StaticResource VolumeSlider}" Margin="4,0,0,0" VerticalAlignment="Center" IsEnabled="{Binding HasOutput}"
+                                Value="{Binding MasterVolume, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                ToolTip="Windows volume" AutomationProperties.Name="Windows volume" />
+                    </DockPanel>
 
                     <!-- Every active session, simultaneously. -->
                     <ScrollViewer Style="{StaticResource OverlayScrollViewer}" MaxHeight="460" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
@@ -281,6 +308,11 @@
                     <Button Style="{StaticResource IconButton}" Command="{Binding RestoreSoundCommand}" Content="&#xE74F;" FontSize="14"
                             Foreground="{DynamicResource AccentBrush}" ToolTip="{Binding SystemSilentHint}"
                             Visibility="{Binding SystemSilent, Converter={StaticResource BoolToVisibility}}" />
+                    <Button Style="{StaticResource IconButton}" Command="{Binding RefreshCommand}" Content="&#xE72C;" ToolTip="Refresh: look for everything again">
+                        <Button.Visibility>
+                            <Binding Path="NothingListed" Converter="{StaticResource BoolToVisibility}" />
+                        </Button.Visibility>
+                    </Button>
                     <Button Style="{StaticResource IconButton}" Command="{Binding PauseAllCommand}" Content="&#xE769;" ToolTip="Pause all"
                             Visibility="{Binding HasSessions, Converter={StaticResource BoolToVisibility}}" />
                     <Button Style="{StaticResource IconButton}" Command="{Binding ToggleCollapseCommand}" Content="&#xE70D;" ToolTip="Expand"
