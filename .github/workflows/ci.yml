@@ -70,6 +70,21 @@ jobs:
           path: dist/*.zip
           if-no-files-found: error
 
+  # Plays media on the test's own pages in a real browser. No internet involved, so a failure is the extension's (or the test's).
+  extension-in-browser:
+    name: Extension in a browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Test the widget's controls
+        run: node tests/sites/site-test.mjs local
+
   build:
     name: Windows app (build, test, publish)
     runs-on: windows-latest

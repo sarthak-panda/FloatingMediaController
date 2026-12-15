@@ -67,7 +67,7 @@ extension/                        companion extension (Manifest V3)
   content.js                      media discovery, reporting and commands (isolated world)
   page-hook.js                    page-world hook: hidden media, site player adapters (YouTube)
 .github/workflows/ci.yml          CI/CD pipeline
-.github/workflows/site-tests.yml  twice-monthly, optional run of the site test
+.github/workflows/site-tests.yml  twice-monthly, optional run on real websites
 ```
 
 ## Requirements
@@ -234,14 +234,14 @@ Widget → extension:
 - Settings: theme, opacity, artwork and shortcut changed in `settings.json` were applied after a restart. A theme picked in the panel applied live to every element and was saved. 60 % opacity measured as 57 % brightness against black.
 - Sources: Media Player, legacy Windows Media Player, WSL (`paplay` through WSLg), a stand-in `Zoom.exe` and a generic app each got the expected row; *Pause all* left the call and the generic app alone.
 
-**Real sites** were tested in headless Chrome, Edge and Brave with the extension and a fake bridge, checking the page's own player after every command: see [Websites](#websites). Those results are a snapshot of December 2026; the [site test](#site-test) repeats most of them twice a month.
+**Real sites** were tested in headless Chrome, Edge and Brave with the extension and a fake bridge, checking the page's own player after every command: see [Websites](#websites). Those results are a snapshot of December 2026; the [site test](#site-test) repeats the main ones twice a month.
 
 **Sleeping tabs** were tested in headless Edge driven over the DevTools protocol. Each case started with a playing tab, paused at about 4 s, then put it to sleep:
 - frozen (the `freeze` event fires, as with Edge sleeping tabs)
 - discarded (Edge gave it a new tab id)
 - stopped in the debugger, so there was no event and no flag at all
 
-In every case, a volume change while asleep was kept without waking the tab. Play then woke it in about a second, at the same position and the new volume.
+In every case, a volume change while asleep was kept without waking the tab. Play then woke it in about a second, at the same position and the new volume. Since then, a tab that gives no answer while the browser says it is awake is taken to be busy for up to 15 seconds before it is woken: waking reloads the page, and a slow page lost its place that way.
 
 The extension was also exercised in **headless Edge and Firefox** against a fake bridge, with these cases:
 - detached `new Audio()`
@@ -263,22 +263,27 @@ While an accessibility client (a screen reader, UI Automation) is reading the wi
 
 ### Site test
 
-`tests/sites/site-test.mjs` plays media on about 25 real websites in a headless browser, sends the widget's commands and checks the page's own player after each one. It needs Node 22 and Chrome or Edge, nothing to install:
+`tests/sites/site-test.mjs` plays media in a headless browser, sends the widget's commands and checks the page's own player after each one. It needs Node 22 and Chrome or Edge, nothing to install:
 
 ```
-node tests/sites/site-test.mjs                  # all sites, about half an hour
+node tests/sites/site-test.mjs                  # the test's own pages, about two minutes
+node tests/sites/site-test.mjs sites            # the main real websites
+node tests/sites/site-test.mjs all              # everything in sites.json, about half an hour
 node tests/sites/site-test.mjs youtube jamendo  # only these
 ```
 
-On GitHub it is the separate, optional workflow **Site tests**. It runs on the 1st and 15th of each month, or by hand from *Actions › Site tests › Run workflow*. It isn't part of the normal CI, so a website can't block a merge.
+It has two parts:
+
+- **Its own pages** run in the normal CI for every pull request (*Extension in a browser*). They need no internet and cover the ways real players work: media keys, labelled buttons with a player that resets its volume, sound that is not part of the page, a closed shadow root, a player embedded from another site and a page too busy to answer. There are no retries: a failure here is a real one.
+- **Real websites** are the separate, optional workflow **Site tests**. It runs on the 1st and 15th of each month, or by hand from *Actions › Site tests › Run workflow*. It never runs for a pull request, so a website can't block a merge.
 
 | Result | Meaning |
 |---|---|
-| ✅ pass | Everything checked on that site works |
-| ❌ broken | Media played, but a control failed twice in a row. The run fails, and a scheduled run also opens an issue (or comments on the open one). |
-| ➖ did not start | The test couldn't get media playing: a bot check, region, login or changed page. It says nothing about the extension, so the run doesn't fail. GitHub's servers are blocked more often than a home connection. The same goes for a single step: if Next moves on but the site refuses to play that item (YouTube's "confirm you're not a bot"), Next is reported as not checked. |
+| ✅ pass | Everything checked works. The test's own pages get a single try. A real website gets up to three, and each control has to work in at least one; the detail column says so when it took more than one. |
+| ❌ broken | Media played, but the same control failed in every try. For a website this is a warning on the run, and a scheduled run also opens an issue (or comments on the open one). |
+| ➖ did not start | The test couldn't get media playing: a bot check, region, login or changed page. It says nothing about the extension. GitHub's servers are blocked more often than a home connection. The same goes for a single step: if Next moves on but the site refuses to play that item (YouTube's "confirm you're not a bot"), Next is reported as not checked. |
 
-Sites that need an account or refuse automated browsers (Gaana, JioSaavn, Netflix, the full Spotify player…) can't be covered this way. To add a site, add a line to `tests/sites/sites.json`. GitHub pauses scheduled workflows in public repositories after 60 days without activity; the Actions page then has a button to turn it back on.
+Sites that need an account or refuse automated browsers (Gaana, JioSaavn, Netflix, the full Spotify player…) can't be covered this way. To add a site, add a line to `tests/sites/sites.json`; `"extra": true` leaves it out of the twice-monthly run. GitHub pauses scheduled workflows in public repositories after 60 days without activity; the Actions page then has a button to turn it back on.
 
 ## CI / CD
 
@@ -287,6 +292,7 @@ Sites that need an account or refuse automated browsers (Gaana, JioSaavn, Netfli
 | Job | Runner | What it does |
 |---|---|---|
 | **Browser extension** | ubuntu-latest | Validates both manifests (files exist, page hook present, versions match), syntax-checks every script, packages `FloatingMediaController-Extension-<ver>.zip` and `…-Extension-Firefox-<ver>.zip` |
+| **Extension in a browser** | ubuntu-latest | Plays media on test pages in headless Chrome and checks the widget's controls: see [Site test](#site-test) |
 | **Windows app** | windows-latest | Restores, builds Release, runs the xUnit tests, publishes single-file `win-x64`, `win-arm64` (framework-dependent) and `win-x64-standalone` (self-contained), zips them |
 | **GitHub Release** | ubuntu-latest | On a `v*` tag only: attaches all zips to a GitHub Release with generated notes |
 
@@ -421,7 +427,7 @@ Any other site uses the generic path: play/pause, seek, volume and mute need no 
 - **Firefox:** each new extension version has to be signed again to stay installed in release Firefox.
 - **CI actions and test packages:** Dependabot opens a grouped pull request every month. It doesn't move the app to a new .NET version.
 
-CI covers the widget with unit tests and checks the extension's manifests and script syntax. Real websites are covered by the separate [site test](#site-test), twice a month, as far as they let an automated browser in. For the rest, a change shows up as a bug report.
+CI covers the widget with unit tests and the extension with test pages in a real browser. Real websites are covered by the separate [site test](#site-test), twice a month, as far as they let an automated browser in. For the rest, a change shows up as a bug report.
 
 **What to expect:** with only occasional upkeep, basic control of media apps and browser tabs should keep working for years, because it rests on stable, public APIs. Expect small fixes from time to time for individual sites, mostly YouTube.
 

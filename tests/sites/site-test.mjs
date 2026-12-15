@@ -1,6 +1,8 @@
-// Checks the extension against real websites, in a real headless browser.
+// Checks the extension in a real headless browser, on pages of its own and on real websites.
 //
-//   node tests/sites/site-test.mjs                       all sites in sites.json, in Chrome
+//   node tests/sites/site-test.mjs                       the local pages: no internet, so a failure is ours (normal CI)
+//   node tests/sites/site-test.mjs sites                 the main real websites
+//   node tests/sites/site-test.mjs all                   everything in sites.json
 //   node tests/sites/site-test.mjs youtube jamendo       only these
 //   BROWSER=edge node tests/sites/site-test.mjs          in Edge (BROWSER_PATH=… for any other Chromium browser)
 //
@@ -9,10 +11,12 @@
 //
 // Outcomes per site:
 //   PASS      everything checked works
-//   BROKEN    media played, but a control did not work, twice in a row         -> exit code 1
+//   BROKEN    media played, but the same control failed in every try           -> exit code 1
 //   NO START  the test could not get media playing (bot check, region, login, changed page). Says nothing about the
-//             extension, so it is only reported. A site marked "required" counts as BROKEN instead.
+//             extension, so it is only reported. A local page counts as BROKEN instead.
 //
+// A local page gets one try, so any failure shows, and plenty of time, so a slow machine is not a failure. A real website
+// gets up to three tries: those have ads, slow moments and half-loaded players.
 // A skip that moved on to an item the site then refuses to play here is noted as "not checked", not as a failure.
 //
 // It never signs in, accepts cookies or works around bot checks.
@@ -27,6 +31,8 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const EXTENSION = path.join(HERE, "..", "..", "extension");
 const OUT = process.env.SITE_TEST_OUT || path.join(os.tmpdir(), "fmc-site-test");
+const WORK = fs.mkdtempSync(path.join(os.tmpdir(), "fmc-browser-")); // a new one each time: an earlier browser may still hold its files
+fs.mkdirSync(OUT, { recursive: true });
 const BROWSER = process.env.BROWSER || "chrome";
 const PATHS = {
   chrome: { win32: "C:/Program Files/Google/Chrome/Application/chrome.exe", linux: "/usr/bin/google-chrome", darwin: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" },
@@ -36,9 +42,16 @@ const EXE = process.env.BROWSER_PATH || PATHS[BROWSER]?.[process.platform];
 const LEVEL = 0.3;
 
 const ALL = JSON.parse(fs.readFileSync(path.join(HERE, "sites.json"), "utf8"));
-const names = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(ALL);
+const isLocal = (n) => ALL[n].url.startsWith("local:");
+const GROUPS = {
+  local: Object.keys(ALL).filter(isLocal),
+  sites: Object.keys(ALL).filter((n) => !isLocal(n) && !ALL[n].extra),
+  all: Object.keys(ALL),
+};
+const args = process.argv.slice(2);
+const names = [...new Set((args.length ? args : ["local"]).flatMap((n) => GROUPS[n] || [n]))];
 const unknown = names.filter((n) => !ALL[n]);
-if (unknown.length) fail(`Unknown site: ${unknown.join(", ")}. Known: ${Object.keys(ALL).join(", ")}`);
+if (unknown.length) fail(`Unknown site: ${unknown.join(", ")}. Known: ${[...Object.keys(GROUPS), ...Object.keys(ALL)].join(", ")}`);
 if (!EXE || !fs.existsSync(EXE)) fail(`Browser not found: ${EXE}. Set BROWSER_PATH.`);
 
 function fail(message) {
@@ -60,7 +73,7 @@ async function within(ms, condition) {
 
 const listen = (server) => new Promise((r) => server.listen(0, "127.0.0.1", () => r(server.address().port)));
 
-// ---------------------------------------------------------------- local page: the canary that needs no internet
+// ---------------------------------------------------------------- local pages: one for each way real players work
 
 /** Two minutes of a quiet 440 Hz tone: a track must not end by itself during a check, or a dead Next looks alive. */
 function tone() {
@@ -72,17 +85,40 @@ function tone() {
   return wav;
 }
 
-// A playlist whose previous / next exist only as media-key handlers, with nothing labelled in English.
-const LOCAL_PAGE = `<!doctype html><title>Media keys</title><audio id=a></audio><script>
-  const a = document.getElementById('a'), ms = navigator.mediaSession; let i = 0;
-  const go = (n) => { i = (n + 3) % 3; a.src = '/tone.wav?track=' + i; a.play(); ms.metadata = new MediaMetadata({ title: 'Track ' + (i + 1) }); };
-  ms.setActionHandler('nexttrack', () => go(i + 1)); ms.setActionHandler('previoustrack', () => go(i - 1));
-  a.onended = () => go(i + 1); go(0);
-</script>`;
+const LOCAL_PAGES = {
+  // A playlist whose previous / next exist only as media-key handlers, with nothing labelled in English.
+  "/media-keys": `<audio id=a></audio><script>
+    const a = document.getElementById('a'), ms = navigator.mediaSession; let i = 0;
+    const go = (n) => { i = (n + 3) % 3; a.src = '/tone.wav?track=' + i; a.play(); ms.metadata = new MediaMetadata({ title: 'Track ' + (i + 1) }); };
+    ms.setActionHandler('nexttrack', () => go(i + 1)); ms.setActionHandler('previoustrack', () => go(i - 1)); go(0);
+  </script>`,
+  // Labelled buttons only, drawn after the music starts, and a player that puts its own volume back on every track.
+  "/buttons": `<audio id=a></audio><div id=bar></div><script>
+    const a = document.getElementById('a'), bar = document.getElementById('bar'); let i = 0;
+    const go = (n) => { i = (n + 3) % 3; a.src = '/tone.wav?track=' + i; a.play(); };
+    a.addEventListener('loadedmetadata', () => { a.volume = 1; }); go(0);
+    setTimeout(() => {
+      bar.innerHTML = '<button aria-label="Previous track">&lt;</button><button aria-label="Next track">&gt;</button>';
+      bar.firstChild.onclick = () => go(i - 1); bar.lastChild.onclick = () => go(i + 1);
+    }, 2000);
+  </script>`,
+  // Sound that is never part of the page, as on many music sites. Nothing to skip to: the buttons must stay grey.
+  "/detached": `<script>const a = new Audio('/tone.wav'); a.play();</script>`,
+  // A player inside a closed shadow root.
+  "/shadow": `<div id=host></div><script>
+    const root = document.getElementById('host').attachShadow({ mode: 'closed' });
+    root.innerHTML = '<audio src="/tone.wav"></audio>'; root.firstChild.play();
+  </script>`,
+  // An ordinary player. The test keeps the page busy for five seconds just as it sends Play (see "busy" below).
+  "/busy": `<audio src="/tone.wav" autoplay></audio>`,
+  // A player embedded from another site ("localhost" and "127.0.0.1" are different sites to the browser).
+  "/embed": `<script>document.write('<iframe allow="autoplay" src="http://localhost:' + location.port + '/detached"></iframe>')</script>`,
+};
 
 const wav = tone();
 const pages = http.createServer((req, res) => {
-  const audio = req.url.startsWith("/tone.wav");
+  const audio = req.url.startsWith("/tone.wav"), body = audio ? wav : LOCAL_PAGES[req.url];
+  if (!body) return res.writeHead(404).end();
   const range = audio && /bytes=(\d+)-(\d*)/.exec(req.headers.range || ""); // without ranges the page can't seek
   if (range) {
     const from = Number(range[1]), to = range[2] ? Number(range[2]) : wav.length - 1;
@@ -91,7 +127,7 @@ const pages = http.createServer((req, res) => {
     return;
   }
   res.writeHead(200, { "Content-Type": audio ? "audio/wav" : "text/html; charset=utf-8" });
-  res.end(audio ? wav : LOCAL_PAGE);
+  res.end(audio ? wav : `<!doctype html><title>${req.url.slice(1)}</title>${body}`);
 });
 
 // ---------------------------------------------------------------- the widget's part
@@ -144,15 +180,14 @@ const pending = new Map();
 function call(method, params = {}, sessionId) {
   return new Promise((resolve) => {
     const id = ++nextId;
-    const timer = setTimeout(() => { pending.delete(id); resolve({ error: { message: "timeout: " + method } }); }, 20000);
+    const timer = setTimeout(() => { pending.delete(id); resolve({ error: { message: "timeout: " + method } }); }, 60000);
     pending.set(id, (m) => { clearTimeout(timer); resolve(m); });
     browser.stdio[3].write(JSON.stringify({ id, method, params, sessionId }) + "\0");
   });
 }
 
 async function launch(bridgePort) {
-  fs.rmSync(OUT, { recursive: true, force: true });
-  const ext = path.join(OUT, "extension");
+  const ext = path.join(WORK, "extension");
   fs.cpSync(EXTENSION, ext, { recursive: true });
   fs.rmSync(path.join(ext, "manifest.firefox.json"));
   // A port of its own, so a widget running on this machine isn't disturbed.
@@ -160,7 +195,7 @@ async function launch(bridgePort) {
   if (!code.includes("47321")) fail("background.js no longer contains the default port 47321: update this test.");
   fs.writeFileSync(worker, code.replaceAll("47321", String(bridgePort)));
 
-  browser = spawn(EXE, ["--headless=new", `--user-data-dir=${path.join(OUT, "profile")}`, "--remote-debugging-pipe",
+  browser = spawn(EXE, ["--headless=new", `--user-data-dir=${path.join(WORK, "profile")}`, "--remote-debugging-pipe",
     "--enable-unsafe-extension-debugging", "--autoplay-policy=no-user-gesture-required", "--mute-audio", "--no-first-run",
     "--no-default-browser-check", "--window-size=1280,900", "--lang=en-US", "about:blank"],
   { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
@@ -175,7 +210,7 @@ async function launch(bridgePort) {
   });
   const loaded = await call("Extensions.loadUnpacked", { path: ext });
   if (loaded.error) throw new Error("extension not loaded: " + loaded.error.message);
-  if (!(await within(20000, () => hello))) throw new Error("the extension never connected");
+  if (!(await within(60000, () => hello))) throw new Error("the extension never connected");
 }
 
 // Runs in every frame: remembers each media element that plays, attached to the page or not.
@@ -206,28 +241,34 @@ const FIND_VIDEO = `(() => { const r = [...document.querySelectorAll('video')].m
 // ---------------------------------------------------------------- one site
 
 async function testSite(name, port) {
-  const site = ALL[name], checks = {};
+  const site = ALL[name], checks = {}, notes = [];
+  /** Waits for something that should happen soon. On local pages only its never happening is a failure, not slowness. */
+  const soon = (ms, condition) => within(isLocal(name) ? 30000 : ms, condition);
   const before = new Set(tabs.keys());
   const frames = new Map(); // child session -> parent session (cross-origin iframes)
+  let gain = false; // has a Web Audio volume control been made in this tab?
   const { result: target } = await call("Target.createTarget", { url: "about:blank" });
   const { result: attached } = await call("Target.attachToTarget", { targetId: target.targetId, flatten: true });
   const page = attached.sessionId;
   const sessions = () => { const all = [page]; for (const s of all) for (const [child, parent] of frames) if (parent === s) all.push(child); return all; };
   const evaluate = async (session, expression, userGesture = false) =>
     (await call("Runtime.evaluate", { expression, returnByValue: true, userGesture }, session)).result?.result?.value;
-  const prepare = async (session) => {
-    await call("Page.enable", {}, session);
-    await call("Page.addScriptToEvaluateOnNewDocument", { source: HOOK }, session);
-    await call("Runtime.evaluate", { expression: HOOK }, session);
-    await call("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, session);
-  };
-  const onEvent = async (m) => {
+  // Sent in one go, without waiting in between: a new frame is paused, and answers some of these only once it runs.
+  const prepare = (session, then = []) => Promise.all([
+    ["Page.enable"],
+    ["WebAudio.enable"],
+    ["Page.addScriptToEvaluateOnNewDocument", { source: HOOK }],
+    ["Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }],
+    ["Runtime.evaluate", { expression: HOOK }],
+    ...then,
+  ].map(([method, params]) => call(method, params, session)));
+  const onEvent = (m) => {
     if (m.method === "Target.attachedToTarget" && sessions().includes(m.sessionId)) {
       const child = m.params.sessionId;
       frames.set(child, m.sessionId);
-      await prepare(child);
-      call("Runtime.runIfWaitingForDebugger", {}, child);
-    } else if (m.method === "Target.detachedFromTarget") frames.delete(m.params.sessionId);
+      prepare(child, [["Runtime.runIfWaitingForDebugger"]]);
+    } else if (m.method === "WebAudio.audioNodeCreated" && m.params.node.nodeType === "Gain" && sessions().includes(m.sessionId)) gain = true;
+    else if (m.method === "Target.detachedFromTarget") frames.delete(m.params.sessionId);
   };
   listeners.add(onEvent);
 
@@ -257,10 +298,11 @@ async function testSite(name, port) {
   try {
     await prepare(page);
     await call("Page.navigate", { url: site.url.replace(/^local:/, `http://127.0.0.1:${port}`) }, page);
-    await sleep((site.wait || 7) * 1000);
+    await sleep((site.wait || (isLocal(name) ? 1 : 7)) * 1000);
 
     // Get it playing: a real click on the play button, the same button from script, then the video itself.
-    let playing = await advancing();
+    // First give it time to start by itself: clicking a player that is just starting would pause it.
+    let playing = await soon(5000, advancing);
     for (const attempt of ["click", "script", "video", "script"]) {
       if (playing) break;
       for (const session of sessions().reverse()) {
@@ -277,53 +319,67 @@ async function testSite(name, port) {
       return { status: "NO START", checks, detail: text || "" };
     }
 
+    if (isLocal(name)) await evaluate(page, "window.__sameVisit = true");
     const rows = () => [...tabs.values()].filter((t) => !before.has(t.tabId));
-    checks.listed = await within(8000, () => rows().some((t) => !t.paused));
+    checks.listed = await soon(8000, () => rows().some((t) => !t.paused));
     if (!checks.listed) return { status: "BROKEN", checks, detail: "playing, but the extension doesn't report it" };
     const tabId = rows().find((t) => !t.paused).tabId;
     const row = () => tabs.get(tabId) || {};
 
     send({ action: "pause", tabId });
-    await within(6000, async () => (await player())?.paused && row().paused);
+    const isPaused = async () => !!(await player())?.paused && row().paused === true;
+    await soon(6000, isPaused);
     await sleep(2000); // some pages start again by themselves
-    checks.pause = !!(await player())?.paused && row().paused === true;
+    checks.pause = await isPaused();
+    const halted = await player();
+    if (!checks.pause) notes.push(`pause: media ${halted ? (halted.paused ? "paused" : "still playing") : "gone"}, extension says ${row().paused ? "paused" : "playing"}`);
+    if (site.busy) {
+      // Too busy to answer is not asleep: the extension must wait, not reload the page.
+      call("Runtime.evaluate", { expression: "{ const end = Date.now() + 5000; while (Date.now() < end); }" }, page);
+      await sleep(200);
+    }
     send({ action: "play", tabId });
-    checks.play = (await within(12000, advancing)) && row().paused === false;
+    checks.play = await soon(12000, async () => (await advancing()) && row().paused === false);
 
     const atLevel = async () => {
       const m = await player();
       if (!m || Math.abs((row().volume ?? -1) - LEVEL) > 0.03) return false;
       if (Math.abs(m.volume - LEVEL) < 0.03) return true;
+      // Against a page that keeps resetting its volume, the extension leaves the player at 1 and turns the sound down
+      // with Web Audio. It then reports that level; without it, it would report the player's 1.
+      if (gain && m.volume === 1) return true;
       return /youtube/.test(name) && m.volume > 0.03 && m.volume < LEVEL; // YouTube lowers it further to even out loudness
     };
     send({ action: "setVolume", tabId, volume: LEVEL });
-    checks.volume = await within(4000, atLevel);
+    checks.volume = await soon(4000, atLevel);
     await sleep(8000);
-    checks["volume stays"] = await atLevel();
+    checks["volume stays"] = await soon(0, atLevel);
 
     send({ action: "setMute", tabId, muted: true });
-    checks.mute = await within(5000, async () => { const m = await player(); return m && (m.muted || m.volume === 0) && row().muted; });
+    checks.mute = await soon(5000, async () => { const m = await player(); return m && (m.muted || m.volume === 0) && row().muted; });
     send({ action: "setMute", tabId, muted: false });
-    checks.unmute = await within(5000, async () => { const m = await player(); return m && !m.muted && m.volume > 0 && !row().muted; });
+    checks.unmute = await soon(5000, async () => { const m = await player(); return m && !m.muted && m.volume > 0 && !row().muted; });
 
+    if (isLocal(name)) await soon(0, () => row().duration > 20);
     const length = row().duration;
-    if (site.seek !== false && length > 20 && (await player())?.duration > 20) {
+    if (isLocal(name) || (site.seek !== false && length > 20 && (await player())?.duration > 20)) {
       const to = Math.round(length * 0.4);
       send({ action: "seek", tabId, position: to });
-      checks.seek = (await within(8000, async () => { const m = await player(); return m && m.time > to - 4 && m.time < to + 15; })) && (await within(12000, advancing));
+      checks.seek = (await soon(8000, async () => { const m = await player(); return m && m.time > to - 4 && m.time < to + 15; })) && (await soon(12000, advancing));
     }
 
-    const notes = [];
     for (const which of ["next", "previous"]) {
-      if (!site[which]) continue;
       const can = which === "next" ? "canNext" : "canPrevious";
-      if (!(await within(6000, () => row()[can]))) {
+      if (site[which] === false) checks[`${which} greyed out`] = row()[can] === false;
+      if (!site[which]) continue;
+      if (!(await soon(6000, () => row()[can]))) {
         checks[which] = false; // used to be offered here, and is greyed out now
+        notes.push(`${which}: greyed out`);
         continue;
       }
       const from = await player(), title = row().title, address = await evaluate(page, "location.href");
       send({ action: which, tabId });
-      checks[which] = await within(15000, async () => {
+      checks[which] = await soon(15000, async () => {
         const m = await player();
         return m && !m.paused && (m.src !== from.src || row().title !== title || m.time < from.time - 2);
       });
@@ -337,14 +393,20 @@ async function testSite(name, port) {
         }
         notes.push(`${which}: page ${now === address ? "did not change" : "moved to " + now}, ${m ? `media paused=${m.paused} at ${Math.round(m.time)} s` : "no media"}${refused ? `, "${refused}"` : ""}`);
       }
+      if (isLocal(name)) {
+        // Tracks are 0, 1, 2: Next goes to 1, Previous back to 0. Anything else means the command ran twice.
+        await sleep(3000);
+        checks[`${which} once`] = (await player()).src.endsWith("track=" + (which === "next" ? 1 : 0));
+      }
       if (which === "next") {
         await sleep(5000); // long enough for a page to bring its own volume back
-        checks["volume after next"] = await atLevel();
+        checks["volume after next"] = await soon(0, atLevel);
       }
     }
-    checks["one row"] = rows().length === 1;
+    checks["one row"] = await soon(0, () => rows().length === 1);
+    if (isLocal(name)) checks["page not reloaded"] = (await evaluate(page, "window.__sameVisit")) === true;
     await call("Target.closeTarget", { targetId: target.targetId });
-    checks["removed on close"] = await within(8000, () => !tabs.has(tabId));
+    checks["removed on close"] = await soon(8000, () => !tabs.has(tabId));
 
     const bad = Object.keys(checks).filter((k) => !checks[k]);
     return { status: bad.length ? "BROKEN" : "PASS", checks, detail: [bad.length ? "failed: " + bad.join(", ") : "", ...notes].filter(Boolean).join("; ") };
@@ -353,6 +415,30 @@ async function testSite(name, port) {
     await call("Target.closeTarget", { targetId: target.targetId });
     await sleep(1000);
   }
+}
+
+/** Only a control that fails in every try is broken. A site that fails at something else each time is just unsteady. */
+async function testWithRetries(name, port) {
+  const tries = [], most = isLocal(name) ? 1 : 3;
+  let failing = null; // checks no try has seen working yet, among those that failed
+  while (tries.length < most) {
+    const r = await testSite(name, port);
+    tries.push({ status: r.status, detail: r.detail });
+    if (r.status === "PASS") return { ...r, detail: [tries.length > 1 ? `passed on try ${tries.length} (first: ${tries[0].detail})` : "", r.detail].filter(Boolean).join("; "), tries };
+    if (r.status === "NO START") {
+      if (tries.length === 2 && !failing) break; // blocked here: a third try won't help
+      continue;
+    }
+    const bad = Object.keys(r.checks).filter((k) => !r.checks[k]);
+    // A check this try never reached hasn't been seen to work, so it stays on the list.
+    failing = failing ? failing.filter((k) => r.checks[k] !== true) : bad;
+    if (!failing.length) return { ...r, status: "PASS", detail: `unsteady, but every control worked in some try: ${tries.map((t) => t.detail).join(" / ")}`, tries };
+  }
+  const played = tries.filter((t) => t.status === "BROKEN");
+  if (isLocal(name)) return { status: "BROKEN", detail: tries.at(-1).detail || "did not start", tries };
+  if (!played.length) return { status: "NO START", detail: tries.at(-1).detail, tries };
+  if (played.length === 1) return { status: "NO START", detail: `played only once (${played[0].detail})`, tries };
+  return { status: "BROKEN", detail: `failed in all ${played.length} tries that played: ${failing.join(", ")}; last try ${played.at(-1).detail}`, tries };
 }
 
 // ---------------------------------------------------------------- run
@@ -365,12 +451,8 @@ try {
   const { result: version } = await call("Browser.getVersion");
   console.log(`${version.product}, extension ${hello.version}, ${names.length} sites\n`);
   for (const name of names) {
-    let r = await testSite(name, port);
-    const first = r;
-    if (r.status !== "PASS") r = await testSite(name, port); // once more: real sites have bad moments
-    if (r.status === "NO START" && first.status === "BROKEN") r = { ...r, detail: `first try ${first.detail}; then did not start` };
-    if (r.status === "NO START" && ALL[name].required) r.status = "BROKEN";
-    results.push({ name, ...r, retried: first !== r, firstTry: first.status });
+    const r = await testWithRetries(name, port);
+    results.push({ name, ...r });
     console.log(`${r.status.padEnd(9)} ${name.padEnd(18)} ${r.detail}`);
   }
   const count = (s) => results.filter((r) => r.status === s).length;
@@ -391,6 +473,12 @@ try {
   console.error(e);
   exit = 2;
 } finally {
-  browser?.kill();
+  if (browser && browser.exitCode === null) {
+    const closed = new Promise((r) => browser.once("exit", r));
+    call("Browser.close");
+    await Promise.race([closed, sleep(10000)]);
+    browser.kill();
+  }
+  try { fs.rmSync(WORK, { recursive: true, force: true }); } catch { /* still in use: left to the system's temp cleanup */ }
 }
 process.exit(exit);

@@ -1,24 +1,21 @@
 name: Site tests
 
 # Real websites change without notice. This plays media on them with the extension and checks the widget's controls.
-# Optional on purpose: it never runs for ordinary pushes or pull requests, so a website can't block a merge.
+# Optional on purpose: it never runs for pushes or pull requests, and a broken site is a warning, not a failed run.
+# The checks that must pass use the test's own pages, in ci.yml.
 on:
   schedule:
     - cron: "17 4 1,15 * *" # twice a month; cron has no "every two weeks"
   workflow_dispatch:
     inputs:
       sites:
-        description: "Sites to test, separated by spaces (names from tests/sites/sites.json). Empty: all"
-        default: ""
+        description: "Sites to test, separated by spaces (names from tests/sites/sites.json). 'sites': the main ones, 'all': every one"
+        default: "sites"
       browser:
         description: "Browser"
         type: choice
         options: [chrome, edge]
         default: chrome
-  pull_request: # only when the test itself changes
-    paths:
-      - "tests/sites/**"
-      - ".github/workflows/site-tests.yml"
 
 permissions:
   contents: read
@@ -46,13 +43,15 @@ jobs:
         id: test
         env:
           BROWSER: ${{ inputs.browser || 'chrome' }}
-          SITES: ${{ inputs.sites }}
+          SITES: ${{ inputs.sites || 'sites' }}
           SITE_TEST_OUT: ${{ runner.temp }}/site-test
         run: |
           set -f # no file name expansion: the site names are split on spaces only
           code=0
           node tests/sites/site-test.mjs $SITES || code=$?
           echo "code=$code" >> "$GITHUB_OUTPUT"
+          # Code 1 means a site's controls are broken: worth a look, but often the site's doing. 2 means the test itself could not run.
+          if [ "$code" = 1 ]; then echo "::warning::Some sites are broken, see the summary of this run"; exit 0; fi
           exit $code
 
       - uses: actions/upload-artifact@v7
@@ -64,9 +63,8 @@ jobs:
             ${{ runner.temp }}/site-test/results.json
           if-no-files-found: ignore
 
-      # Code 1 means a site's controls are broken; 2 means the test itself could not run, and only fails the run.
       - name: Report broken sites in an issue
-        if: failure() && github.event_name == 'schedule' && steps.test.outputs.code == '1'
+        if: github.event_name == 'schedule' && steps.test.outputs.code == '1'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
