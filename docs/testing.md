@@ -25,14 +25,7 @@
 
 **Real sites** were tested in headless Chrome, Edge and Brave with the extension and a fake bridge, checking the page's own player after every command: see [Websites](compatibility.md#websites). Those results are a snapshot of December 2026; the [site test](#site-test) repeats the main ones twice a month.
 
-**Sleeping tabs** were tested in headless Edge driven over the DevTools protocol. Each case started with a playing tab, paused at about 4 s, then put it to sleep:
-- frozen (the `freeze` event fires, as with Edge sleeping tabs)
-- discarded (Edge gave it a new tab id)
-- stopped in the debugger, so there was no event and no flag at all
-
-In every case, a volume change while asleep was kept without waking the tab. Play then woke it in about a second, at the same position and the new volume. Since then, a tab that gives no answer while the browser says it is awake is taken to be busy for up to 15 seconds before it is woken: waking reloads the page, and a slow page lost its place that way.
-
-With **real YouTube tabs** in Chrome and Edge, a frozen tab played again about 2 s after Play, and a discarded one, which the browser holds until it has been shown, after about 6 s, with the previous tab in front again. A page blocked by the autoplay rule and a page that no longer had any media both ended at *press Play to open the tab*.
+**Sleeping tabs** have a [test of their own](#sleeping-tab-test), run in Chrome, Edge and Firefox. Real YouTube tabs were also woken after a freeze (Edge) and a discard (Edge and Firefox), with and without an advert first. X refused the test browser, so feeds are covered by test pages built like one.
 
 The extension was also exercised in **headless Edge and Firefox** against a fake bridge, with these cases:
 - detached `new Audio()`
@@ -51,6 +44,19 @@ Each case covered volume, pause, mute and resume. Other runs checked:
 - Memory went back to 60–75 MB once the tabs were gone, the same after the second flood as after the first.
 
 While an accessibility client (a screen reader, UI Automation) is reading the window, WPF builds accessibility objects for every new row, so the same flood can stall the UI for seconds. Realistic pages send a few updates per media event, not thousands a second.
+
+## Sleeping tab test
+
+`tests/sites/sleep-test.mjs` puts tabs to sleep in a real browser, wakes them through the widget's commands, and compares each row with what the page itself says its media is doing:
+
+```
+node tests/sites/sleep-test.mjs                        # Chrome, about ten minutes
+BROWSER=edge node tests/sites/sleep-test.mjs           # or firefox; BROWSER_PATH=… if it is installed elsewhere
+node tests/sites/sleep-test.mjs feed "later discards"  # only tests with these words in their name
+SEED=7 ROUNDS=100 node tests/sites/sleep-test.mjs stress
+```
+
+It covers frozen and discarded tabs, a frozen tab that is discarded later, late or wrong sleep signals, pausing while a tab wakes, feeds whose posts have changed, adverts, blocked autoplay, lost connections and an idle extension. *stress* does all of this in random order; the same seed repeats the same run. Every test gets a new browser profile and a single try. It runs for every pull request in Chrome and Firefox.
 
 ## Site test
 

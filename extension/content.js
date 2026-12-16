@@ -31,6 +31,14 @@
   let lastSkip = ""; // previous/next availability in the last report; empty while no media is reported
   let alive = true;
 
+  const PAGE = Math.random().toString(36).slice(2); // this load of the page
+  const numbers = new WeakMap(); // element -> number, to know it again
+  let lastNumber = 0;
+  let want = null; // what the widget's row for this tab is about, if the tab slept (see matchOf)
+  let hushUntil = 0; // while the tab is being woken, other media the page starts is paused
+  let woken = null; // the element that was woken
+  let later = null; // { position, duration, until }: where to go on once the media of that length starts
+
   // ---------------------------------------------------------------- discovery
 
   // Events of media the document cannot see (detached, or inside a closed shadow root) are heard on the
@@ -168,6 +176,59 @@
     return primary;
   }
 
+  // ---------------------------------------------------------------- knowing media again after a reload
+
+  function idOf(el) {
+    if (!numbers.has(el)) numbers.set(el, ++lastNumber);
+    const bare = (url) => {
+      if (!url) return null;
+      try {
+        const u = new URL(url, location.href);
+        return u.protocol === "https:" || u.protocol === "http:" ? u.origin + u.pathname : null; // queries hold tokens
+      } catch (_) {
+        return null;
+      }
+    };
+    return {
+      page: PAGE,
+      number: numbers.get(el),
+      top: window === window.top,
+      src: bare(el.currentSrc || el.src),
+      poster: el instanceof HTMLVideoElement ? bare(el.poster) : null,
+      video: el.closest(".html5-video-player") ? youtubeVideoId() : null,
+      duration: Number.isFinite(el.duration) && el.duration > 0 ? el.duration : null,
+    };
+  }
+
+  /**
+   * Is this what played before the tab slept? A feed (X, Reddit) shows other posts after a reload, and starting one of
+   * those would play something nobody asked for, in a place nobody can find.
+   * "here": the same element of the same page. "same" / "other": as far as can be told, yes / no. "unknown": another
+   * length or address, or nothing to compare. That is fine where there is only one player (it may begin with an advert),
+   * but among several it means "other".
+   */
+  function matchOf(el) {
+    if (!want) return "unknown";
+    const id = idOf(el);
+    if (want.page === id.page && want.number === id.number) return "here";
+    if (want.top !== id.top) return "other";
+    if (want.video && id.video) return want.video === id.video ? "same" : "other";
+    const both = (key) => !!want[key] && !!id[key];
+    const equal = (key) => both(key) && want[key] === id[key];
+    const lengths = both("duration") ? Math.abs(want.duration - id.duration) < 0.5 : null;
+    if (both("poster") && !equal("poster")) return "other";
+    if (lengths) return "same";
+    if (lengths === null && (equal("src") || equal("poster"))) return "same";
+    return players().length > 1 ? "other" : "unknown";
+  }
+
+  /** The media elements that could be started. */
+  function players() {
+    return [...tracked].filter((el) =>
+      (el.isConnected || detached.includes(el)) && !(el.muted && el.loop && !touched.has(el)) &&
+      (el.currentSrc || el.src || el.srcObject || el.querySelector("source")));
+  }
+
   // ---------------------------------------------------------------- reporting
 
   /** An image URL the widget can load itself (http/https, or a small inline raster image). */
@@ -259,18 +320,21 @@
       canNext: canSkip("next"),
       artwork: artworkOf(el),
       kind: isCallAudio(el) ? "call" : "media",
+      id: idOf(el),
     };
   }
 
-  function report(force) {
+  /** Tells the background what the page's media does. "woke": the media it asked for with "wake" is this one. */
+  function report(force, woke = null) {
     if (!alive) return;
-    const state = stateOf(pickPrimary());
+    const el = woke || pickPrimary();
+    const state = stateOf(el);
     const serialized = JSON.stringify(state);
     if (!force && serialized === lastReport) return;
     lastReport = serialized;
     lastSkip = state.hasMedia ? `${state.canPrevious}|${state.canNext}` : "";
     try {
-      const p = chrome.runtime.sendMessage({ type: "fmc:state", state });
+      const p = chrome.runtime.sendMessage({ type: "fmc:state", state, woke: !!woke, match: el && want ? matchOf(el) : undefined });
       if (p && p.catch) p.catch(() => {});
     } catch (_) {
       // Extension was reloaded/removed: this script is orphaned.
@@ -300,6 +364,15 @@
     const el = event.target;
     if (!(el instanceof HTMLMediaElement)) return;
     track(el);
+    if ((event.type === "play" || event.type === "playing") && Date.now() < hushUntil && matchOf(el) === "other" &&
+        !(navigator.userActivation && navigator.userActivation.isActive)) {
+      el.pause(); // a feed starts its top post when the tab is shown, and we are the ones showing it
+      return;
+    }
+    if (event.type === "playing" && later && Math.abs(el.duration - later.duration) <= 1) {
+      if (Date.now() < later.until && el.currentTime < later.position) el.currentTime = later.position;
+      later = null;
+    }
     if (event.type === "playing" || (event.type === "play" && document.visibilityState === "visible")) {
       primary = el;
       started.add(el);
@@ -422,16 +495,14 @@
   // ---------------------------------------------------------------- commands
 
   /**
-   * The background reloaded this sleeping tab to play it. Starts the page's media if the page itself does not, and
-   * says what is in the way: "held" (the browser waits until the tab is shown), "blocked" (autoplay policy), "none".
+   * The background got this sleeping tab running to play it. Finds what it was playing and starts that if the page does
+   * not, or says what is in the way: "held" (the browser waits until the tab is shown), "blocked" (autoplay policy),
+   * "other" (there is media, but not this), "none". "ready": it is there, and is to stay paused.
    */
-  function wakeMedia() {
+  function wakeMedia(msg) {
+    want = msg.want || null;
+    hushUntil = msg.opened ? 0 : Date.now() + 2500; // until the next "wake", with some room
     scan(document);
-    if (pickPrimary()) {
-      lastReport = "";
-      report(true);
-      return;
-    }
     const say = (status) => {
       try {
         chrome.runtime.sendMessage({ type: "fmc:wake", status }).catch(() => {});
@@ -440,20 +511,36 @@
       }
     };
     const area = (el) => (el instanceof HTMLVideoElement ? el.clientWidth * el.clientHeight : 1);
-    const usable = [...tracked].filter((el) =>
-      (el.isConnected || detached.includes(el)) && !(el.muted && el.loop) &&
-      (el.currentSrc || el.src || el.srcObject || el.querySelector("source")));
-    const el = usable.find((e) => !e.paused) || usable.sort((a, b) => area(b) - area(a))[0];
-    if (!el) {
+    const usable = players();
+    if (!usable.length) {
       say("none");
+      return;
+    }
+    const best = (list) => list.find((e) => !e.paused) || list.sort((a, b) => area(b) - area(a))[0];
+    const matching = (kind) => usable.filter((el) => matchOf(el) === kind);
+    const el = best(matching("here")) || best(matching("same")) || best(want ? matching("unknown") : usable);
+    if (!el) {
+      if (!msg.opened) usable.forEach((other) => other.paused || other.pause());
+      say("other");
+    } else if (isCandidate(el)) {
+      woken = el;
+      report(true, el);
+    } else if (!msg.play) {
+      say("ready");
     } else if (!el.paused) {
       say(el.readyState < HTMLMediaElement.HAVE_CURRENT_DATA ? "held" : "none");
     } else {
+      // Firefox neither starts nor refuses it while the tab has not been on screen.
+      const waiting = setTimeout(() => say("held"), 700);
+      const refused = (e) => {
+        clearTimeout(waiting);
+        say(e && e.name === "NotAllowedError" ? "blocked" : "none");
+      };
       try {
         const p = el.play();
-        if (p && p.catch) p.catch((e) => say(e && e.name === "NotAllowedError" ? "blocked" : "none"));
-      } catch (_) {
-        say("none");
+        if (p && p.then) p.then(() => clearTimeout(waiting), refused);
+      } catch (e) {
+        refused(e);
       }
     }
   }
@@ -688,7 +775,9 @@
         return;
       }
       const at = Number(msg.position);
-      if (msg.position !== null && Number.isFinite(at) && at > 1 && Number.isFinite(el.duration) && at < el.duration - 1 &&
+      if (at > 1 && msg.duration && Math.abs(el.duration - msg.duration) > 1) {
+        later = { position: at, duration: msg.duration, until: Date.now() + 180000 }; // an advert before it, most likely
+      } else if (msg.position !== null && Number.isFinite(at) && at > 1 && Number.isFinite(el.duration) && at < el.duration - 1 &&
           Math.abs(el.currentTime - at) > 2) {
         el.currentTime = at;
       }
@@ -708,7 +797,9 @@
     } catch (_) {
       /* ignore */
     }
+    if (msg.cmd === "ping") return; // the answer is all it wants
     if (msg.cmd === "report") {
+      if (msg.want) want = msg.want;
       scan(document);
       lastReport = "";
       report(true);
@@ -716,7 +807,7 @@
     }
 
     if (msg.cmd === "wake") {
-      wakeMedia();
+      wakeMedia(msg);
       return;
     }
 
@@ -748,6 +839,7 @@
         }
         break;
       case "seek":
+        later = null;
         if (el && Number.isFinite(Number(msg.position)) && Number.isFinite(el.duration)) {
           el.currentTime = Math.min(Math.max(0, Number(msg.position)), el.duration);
         }
@@ -774,11 +866,14 @@
         }
         break;
       case "restore":
-        restore(el, msg);
+        hushUntil = 0;
+        restore(woken && (woken.isConnected || detached.includes(woken)) ? woken : el, msg);
         break;
       default:
         return;
     }
+    lastReport = ""; // also when nothing changed: the background has assumed that it did
+    if (msg.cmd === "play" || msg.cmd === "pause") report(true); // at once: timers of a page in the background are slow
     scheduleReport();
   }
 
