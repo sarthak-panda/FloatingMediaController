@@ -71,7 +71,7 @@ src/FloatingMediaController/
   Infrastructure/Backdrop.cs      optional Windows 11 acrylic (DWM system backdrop)
   Interop/                        hand-written Core Audio COM + Win32 P/Invoke
 tests/FloatingMediaController.Tests/  xUnit: unit, bridge stress and UI Automation tests
-tests/sites/                      real-website test of the extension (Node, headless Chrome/Edge)
+tests/sites/                      tests of the extension in real browsers (Node, headless)
 extension/                        companion extension (Manifest V3)
   manifest.json                   Chromium browsers
   manifest.firefox.json           Firefox (renamed to manifest.json when packaged)
@@ -90,6 +90,7 @@ extension/                        companion extension (Manifest V3)
 |---|---|---|
 | **Browser extension** | ubuntu-latest | Validates both manifests (files exist, page hook present, versions match), syntax-checks every script, packages `FloatingMediaController-Extension-<ver>.zip` and `…-Extension-Firefox-<ver>.zip` |
 | **Extension in a browser** | ubuntu-latest | Plays media on test pages in headless Chrome and checks the widget's controls: see [Site test](testing.md#site-test) |
+| **Sleeping tabs** | ubuntu-latest | Puts tabs to sleep in Chrome and Firefox and wakes them through the widget's commands: see [Sleeping tab test](testing.md#sleeping-tab-test) |
 | **Windows app** | windows-latest | Restores, builds Release, runs the xUnit tests, publishes single-file `win-x64`, `win-arm64` (framework-dependent) and `win-x64-standalone` (self-contained), zips them |
 | **GitHub Release** | ubuntu-latest | On a `v*` tag only: attaches all zips to a GitHub Release with generated notes |
 

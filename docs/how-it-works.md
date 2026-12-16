@@ -10,7 +10,19 @@
 | Individual browser tabs (Chrome, Edge, Brave, Opera, Vivaldi **and Firefox**, with the companion extension) | A content script follows `<video>`/`<audio>` events. A small page-world hook also reports media the page cannot see by itself: `new Audio()` that is never attached, and media inside **closed** shadow roots. Reports go over `ws://127.0.0.1:47321`. | `play()` / `pause()` · the site's own previous/next control (greyed out when the page has none, e.g. YouTube outside a playlist) · `currentTime` | YouTube is driven through its own player API, so its saved volume and UI stay in step. Other sites use `el.volume`, falling back to a Web Audio `GainNode` when allowed, or to holding the level against page resets for cross-origin media. The chosen level is re-applied to every new track. |
 | Local players with no system media controls (VLC 3, MPC-HC/BE, classic WMP, PotPlayer, foobar2000, AIMP…) | WASAPI session of a known player process | The player's own on-screen button through UI Automation, otherwise `WM_APPCOMMAND` to each of its windows | Core Audio session volume |
 
-**Sleeping tabs.** Browsers freeze or discard background tabs to save memory: Edge's *sleeping tabs*, Chrome's Memory Saver and tab freezing. A sleeping page runs no script, so its media cannot play. Meanwhile the browser's own system media entry can still claim to be "playing" while making no sound. The extension notices sleep three ways: the page's Page Lifecycle `freeze` event, the tab's `frozen`/`discarded` flags, and, failing both, a page that does not acknowledge a command within 1.5 s. The tab then stays in the widget as **"sleeping tab"**, paused, and the browser's own entry stays hidden. Volume and mute changes are remembered without waking it. So is a seek. **Play or Next/Previous wakes it**: the tab is reloaded in the background, and its volume, mute and position are restored before the command runs. Browsers don't let a *discarded* tab play until it has been on screen, so if the browser holds the playback back, the tab is shown for a moment and then the tab you were on comes back (the browser window itself isn't raised). If it still doesn't play (within 20 s, or about 3 s when the browser's autoplay rule is the reason), the row says *press Play to open the tab*, and the next Play brings that tab to the front for you.
+**Sleeping tabs.** Browsers freeze or discard background tabs to save memory: Edge's *sleeping tabs*, Chrome's Memory Saver and tab freezing. A sleeping page runs no script, so its media cannot play. Meanwhile the browser's own system media entry can still claim to be "playing" while making no sound. The tab then stays in the widget as **"sleeping tab"**, paused, and the browser's own entry stays hidden.
+
+Whether a tab sleeps is for its page to say. Browser events, the page's `freeze` event and the tab's `frozen` flag only make the extension look: it asks the page, and a page that answers is awake. The flag alone can't be trusted. Edge and Chrome keep saying `frozen: true` about a tab that was frozen, then discarded, then loaded again, even while it plays. Only `discarded` is taken at its word. A page that doesn't answer although the browser says it is awake is just busy.
+
+Volume, mute and seek are remembered without waking the tab. **Play or Next/Previous wakes it**:
+
+1. A *frozen* tab is shown for a moment, which lets its page go on where it was. Nothing is reloaded.
+2. A *discarded* tab has no page left, so it is loaded again. Its volume, mute and position are restored before the command runs. If an advert comes first, the position waits for the video. Browsers may hold back the sound until the tab has been on screen; then it is shown for a moment too.
+3. Afterwards the tab you were on comes back. The browser window itself isn't raised.
+
+After a reload, **only what played before is started**, recognised by its address, length, poster image or YouTube video ID. A feed such as X or Reddit shows other posts each time, and starting one of those would play something you never chose. If the media isn't there, or doesn't start within 20 s (about 3 s when the browser's autoplay rule is the reason), the row says *press Play to open the tab*, and the next Play brings that tab to the front for you.
+
+Rows of sleeping tabs are also kept in the browser's session storage, because a sleeping page can't report itself again if the browser stops the extension in between.
 
 Why the extension? Windows puts *all* tabs of a browser into one audio session (`chrome.exe`), so the OS can't set volume per tab. With the extension connected, the browser's single system-media row is replaced by one row per playing tab. Without it, the widget falls back to that system-media row and per-app volume.
 
@@ -36,7 +48,7 @@ Extension → widget (JSON text frames):
 { "type": "ping" }
 // Tab = { tabId, frameId, title, artist, url, favIconUrl, paused, volume (0–1), muted,
 //         position (s), duration (s, null for live), canPrevious, canNext,
-//         asleep (frozen/discarded, paused until woken), waking (being reloaded to run a command),
+//         asleep (frozen/discarded, paused until woken), waking (being brought back to run a command),
 //         needsTab (would not play in the background: the next play brings the tab to the front),
 //         artwork (http(s) or data: image URL, or null), kind ("media" | "call": WebRTC stream or meeting site) }
 // favIconUrl is the site's own icon as a PNG data: URL when the browser can provide one (Chromium "favicon"
