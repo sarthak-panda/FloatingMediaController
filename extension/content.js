@@ -25,8 +25,9 @@
   const touched = new WeakSet(); // elements the user controlled through the widget
   const SHORT_S = 20; // a sound shorter than this is a message sound (see isPassingSound)
   const SHORT_LOOP_S = 60;
-  const PASSING_MS = 2500;
-  const startedAt = new WeakMap(); // element -> when it last started
+  const PASSING_S = 2.5;
+  const loopingSince = new WeakMap(); // element that loops -> when it was first seen to get anywhere
+  const watched = new WeakSet(); // elements whose progress is being followed (see followShort)
   const started = new WeakSet(); // elements that really started (see onMediaEvent), even if paused at once
   const gains = new WeakMap(); // element -> GainNode (Web Audio fallback)
   let primary = null;
@@ -58,10 +59,7 @@
   function track(el) {
     if (!(el instanceof HTMLMediaElement)) return;
     tracked.add(el);
-    if (!el.paused && !startedAt.has(el)) {
-      startedAt.set(el, Date.now()); // found while it plays: "playing" may have come and gone
-      setTimeout(scheduleReport, PASSING_MS + 50);
-    }
+    if (!el.paused) followShort(el); // also when found while it plays: "playing" may have come and gone
     if (!el.isConnected && !detached.includes(el)) {
       detached.push(el);
       if (detached.length > MAX_DETACHED) {
@@ -226,7 +224,35 @@
     // No length: nothing is loaded (any more), or it is a live stream, which counts for as long as it has played.
     const length = Number.isFinite(el.duration) ? el.duration : el.duration === Infinity ? el.currentTime : 0;
     if (length >= (el.loop ? SHORT_LOOP_S : SHORT_S)) return false;
-    return el.paused || el.ended || Date.now() - (startedAt.get(el) ?? Date.now()) < PASSING_MS;
+    return el.paused || el.ended || !wentOn(el);
+  }
+
+  /**
+   * Has this sound gone on for a moment? What counts is how far it got: a sound output can take seconds to open
+   * (Bluetooth, a busy machine), and all that time the page is told that it is "playing".
+   */
+  function wentOn(el) {
+    if (!el.loop) return el.currentTime >= PASSING_S;
+    return Date.now() - (loopingSince.get(el) ?? Date.now()) >= PASSING_S * 1000; // its position starts over and over
+  }
+
+  /** Reports a short sound once it has gone on for long enough. */
+  function followShort(el) {
+    if (watched.has(el)) return;
+    watched.add(el);
+    const from = el.currentTime;
+    const stop = () => {
+      watched.delete(el);
+      el.removeEventListener("timeupdate", onProgress);
+    };
+    const onProgress = () => {
+      if (el.paused) return stop();
+      if (el.currentTime !== from && !loopingSince.has(el)) loopingSince.set(el, Date.now());
+      if (!wentOn(el)) return;
+      stop();
+      scheduleReport();
+    };
+    el.addEventListener("timeupdate", onProgress);
   }
 
   function pickPrimary() {
@@ -451,11 +477,7 @@
       if (Date.now() < later.until && el.currentTime < later.position) el.currentTime = later.position;
       later = null;
     }
-    if (event.type === "playing" && !(el.loop && startedAt.has(el))) {
-      startedAt.set(el, Date.now());
-      setTimeout(scheduleReport, PASSING_MS + 50); // it may be worth listing by then
-    }
-    if (event.type === "pause" || event.type === "emptied") startedAt.delete(el);
+    if (event.type === "pause" || event.type === "emptied") loopingSince.delete(el);
     if (event.type === "playing" || (event.type === "play" && document.visibilityState === "visible")) {
       if (!isCallAudio(el) || isCandidate(el)) primary = el;
       started.add(el);
@@ -988,6 +1010,12 @@
   }
 
   window.__fmcBridgeShutdown = shutdown;
+  // For the background, when the browser does not deliver its messages (see tellPage there).
+  window.__fmcBridgeCommand = (msg) => {
+    if (!alive) return false;
+    onCommand(msg);
+    return true;
+  };
 
   // Page Lifecycle: the browser is about to freeze this page (Edge sleeping tabs, Chrome's tab freezing).
   // A frozen page runs no script, so it can neither play nor answer commands: say so while we still can.

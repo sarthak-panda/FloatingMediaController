@@ -31,6 +31,13 @@ const TESTS = {
     check(!everListed(r, id), "a message sound got a row");
   },
 
+  async "a message sound on a slow sound output"(r) {
+    const id = await opened(r, "slow");
+    check(await within(SETTLE, () => r.lastSaid("slow").media.every((m) => m.paused)), "the sound did not end");
+    await sleep(1000);
+    check(!everListed(r, id), "a message sound got a row");
+  },
+
   async "a missed call leaves nothing behind"(r) {
     const id = await opened(r, "missed");
     check(await within(SETTLE, () => everListed(r, id)), "a ringing tab was not listed");

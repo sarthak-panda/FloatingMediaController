@@ -449,7 +449,7 @@ function onPageMessage(msg, sender) {
   refreshSiteIcon(tabId, entry);
   if (intent) {
     // Carry out what the user asked for while the tab was asleep, in the frame that has the media now.
-    chrome.tabs.sendMessage(tabId, { type: "fmc:cmd", cmd: "restore", ...intent }, { frameId }).catch(() => {});
+    tellPage(tabId, { type: "fmc:cmd", cmd: "restore", ...intent }, { frameId }).catch(() => {});
   }
 }
 
@@ -463,11 +463,31 @@ function isAsleep(tab) {
   return !!(tab && (tab.discarded || tab.frozen));
 }
 
+/**
+ * Sends our content script in that tab a message. Rejects if there is none.
+ * A tab that Firefox discards just as it is being loaded again ends up loaded and running, but Firefox goes on taking it
+ * for one that is not restored yet and delivers no messages to it. Scripts still run there, so the message goes that way.
+ */
+async function tellPage(tabId, payload, options) {
+  try {
+    return await chrome.tabs.sendMessage(tabId, payload, options);
+  } catch (e) {
+    if (browserName !== "Firefox") throw e;
+    const tab = await chrome.tabs.get(tabId);
+    if (isAsleep(tab) || tab.status !== "complete") throw e;
+    const target = options && options.frameId !== undefined ? { tabId, frameIds: [options.frameId] } : { tabId, allFrames: true };
+    const func = (msg) => typeof window.__fmcBridgeCommand === "function" && window.__fmcBridgeCommand(msg);
+    const results = await chrome.scripting.executeScript({ target, func, args: [payload] });
+    if (!results.some((r) => r.result)) throw e;
+    return { ok: true };
+  }
+}
+
 /** Does the page run? "ok", "gone" (it runs, or is loading, without our script) or "timeout" (it does not, or is busy). */
 function ping(tabId, ms = PING_MS) {
   return new Promise((resolve) => {
     const timer = setTimeout(() => resolve("timeout"), ms);
-    chrome.tabs.sendMessage(tabId, { type: "fmc:cmd", cmd: "ping" }).then(() => resolve("ok"), () => resolve("gone")).then(() => clearTimeout(timer));
+    tellPage(tabId, { type: "fmc:cmd", cmd: "ping" }).then(() => resolve("ok"), () => resolve("gone")).then(() => clearTimeout(timer));
   });
 }
 
@@ -533,7 +553,7 @@ function fallAsleep(tabId, entry) {
   if (entry.watched) return;
   // A frozen page gets its messages when it runs again, so this one is answered at that moment.
   entry.watched = true;
-  chrome.tabs.sendMessage(tabId, { type: "fmc:cmd", cmd: "ping" }).then(() => true, () => false).then((answered) => {
+  tellPage(tabId, { type: "fmc:cmd", cmd: "ping" }).then(() => true, () => false).then((answered) => {
     entry.watched = false;
     if (answered) markAsleep(tabId);
   });
@@ -545,7 +565,7 @@ function wokeUp(tabId, entry) {
   entry.asleep = false;
   entry.idle = true;
   sendTab(tabId);
-  chrome.tabs.sendMessage(tabId, { type: "fmc:cmd", cmd: "report", want: wantOf(entry) }).catch(() => {});
+  tellPage(tabId, { type: "fmc:cmd", cmd: "report", want: wantOf(entry) }).catch(() => {});
 }
 
 /** What the row is about, so that after a reload the page starts that and nothing else. */
@@ -676,7 +696,7 @@ function startWaking(tabId, entry, intent) {
       if (!isWaking(tabId, entry, waking)) return;
       const ask = () => {
         if (!isWaking(tabId, entry, waking)) clearInterval(waking.probe);
-        else chrome.tabs.sendMessage(tabId, { type: "fmc:cmd", cmd: "wake", want: waking.want, play: !!(waking.intent.play || waking.intent.skip), opened }).catch(() => {});
+        else tellPage(tabId, { type: "fmc:cmd", cmd: "wake", want: waking.want, play: !!(waking.intent.play || waking.intent.skip), opened }).catch(() => {});
       };
       waking.probe = setInterval(ask, WAKE_PROBE_MS);
       ask();
@@ -744,7 +764,7 @@ function rest(tabId, entry, waking) {
 }
 
 function requestReport(tabId) {
-  chrome.tabs.sendMessage(tabId, { type: "fmc:cmd", cmd: "report" }).catch(() => {});
+  tellPage(tabId, { type: "fmc:cmd", cmd: "report" }).catch(() => {});
 }
 
 /** Ends a wake, however it went, and goes back to the tab the user was on if this one was shown over it. */
@@ -797,7 +817,7 @@ function deliver(tabId, payload, options) {
       else if (!settled) timer = setTimeout(() => finish("timeout"), BUSY_MS - ACK_MS);
     }, ACK_MS);
     // Content scripts before 1.3 do not acknowledge; they resolve with undefined, which still means "alive".
-    chrome.tabs.sendMessage(tabId, payload, options).then(() => finish("ok"), () => finish("gone"));
+    tellPage(tabId, payload, options).then(() => finish("ok"), () => finish("gone"));
   });
 }
 
@@ -842,7 +862,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     // reports again when the media state changes. So drop the tab, then ask the page to report afresh:
     // a page that still has media puts it straight back.
     dropTab(tabId);
-    chrome.tabs.sendMessage(tabId, { type: "fmc:cmd", cmd: "report" }).catch(() => {});
+    tellPage(tabId, { type: "fmc:cmd", cmd: "report" }).catch(() => {});
     return;
   }
   if (changeInfo.audible !== undefined) checkCall(tabId, changeInfo.audible);

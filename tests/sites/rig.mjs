@@ -60,6 +60,9 @@ const BEACON = `<script>(() => {
   for (const type of ['playing', 'pause']) { document.addEventListener(type, tell, true); }
 })()</script>`;
 
+// Does something a while after the sound really began, however long that took.
+const AFTER = (el, ms, what) => `${el}.addEventListener('timeupdate', function begun() { if (!${el}.currentTime) return;
+    ${el}.removeEventListener('timeupdate', begun); setTimeout(() => { ${what} }, ${ms}); });`;
 const RING = (then) => `<script>const a = __add(new Audio('/tone.wav?s=3')); a.dataset.id = 'ring'; a.loop = true; a.play().catch(() => {}); ${then}</script>`;
 const STREAM = (level, then) => `<audio data-id=call></audio><script>
     const ctx = new AudioContext(), tone = ctx.createOscillator(), gain = ctx.createGain(), out = ctx.createMediaStreamDestination(), stream = out.stream;
@@ -107,19 +110,22 @@ const PAGES = {
   // A chat site's message sound: short, never part of the page, and soon over.
   ping: () => `<script>const ping = () => { const a = __add(new Audio('/tone.wav?s=1')); a.dataset.id = 'ping'; a.play().catch(() => {}); };
     ping(); setInterval(ping, 15000);</script>`,
+  // The same where the sound output is slow to open (Bluetooth, a busy machine): "playing" long before it gets anywhere.
+  // Played slowly, the position falls behind the clock in the same way, on every machine.
+  slow: () => `<script>const a = __add(new Audio('/tone.wav?s=1')); a.dataset.id = 'ping'; a.playbackRate = 0.2; a.play().catch(() => {});</script>`,
   // A call that rings and is missed. The site stops the ringtone, and may unload it.
   ringing: () => RING(''),
-  missed: () => RING('setTimeout(() => a.pause(), 9000);'),
-  unloaded: () => RING(`setTimeout(() => { a.pause(); a.removeAttribute('src'); a.load(); }, 9000);`),
+  missed: () => RING(AFTER('a', 7000, 'a.pause();')),
+  unloaded: () => RING(AFTER('a', 7000, "a.pause(); a.removeAttribute('src'); a.load();")),
   // A voice message: longer than a ping, and worth playing again.
-  voice: () => `<script>const a = __add(new Audio('/tone.wav?s=40')); a.dataset.id = 'voice'; a.play().catch(() => {}); setTimeout(() => a.pause(), 8000);</script>`,
+  voice: () => `<script>const a = __add(new Audio('/tone.wav?s=40')); a.dataset.id = 'voice'; a.play().catch(() => {}); ${AFTER('a', 7000, 'a.pause();')}</script>`,
   // Calls: a live stream in a media element. "call" is heard, "silent" never is (a page that keeps its sound output open).
   call: () => CALL(0.004, ""),
   silent: () => STREAM(0, ""),
   // Both at once, as a chat site may do: the output is kept open, and now and then a message comes in.
   chat: () => STREAM(0, "") + PAGES.ping(),
   // The other side hangs up: the stream ends, and the page leaves its player as it is.
-  hangup: () => CALL(0.004, "setTimeout(() => { a.close(); b.close(); }, 20000);"),
+  hangup: () => CALL(0.004, AFTER('el', 18000, 'a.close(); b.close();')),
   // The user's own camera picture before joining: live, but there is nothing to hear.
   camera: () => `<video data-id=self width=300 height=200 muted autoplay></video><canvas></canvas><script>
     const c = document.querySelector('canvas'), g = c.getContext('2d'); setInterval(() => g.fillRect(Math.random() * 99, 9, 9, 9), 100);
