@@ -47,6 +47,8 @@ While an accessibility client (a screen reader, UI Automation) is reading the wi
 
 ## Sleeping tab test
 
+`tests/sites/rows-test.mjs` checks that nothing is listed without a reason: message sounds, missed calls, calls that ended, silent streams and your own camera picture get no row; a call that can be heard does. It runs like the next one (`BROWSER=edge`, words from a test's name).
+
 `tests/sites/sleep-test.mjs` puts tabs to sleep in a real browser, wakes them through the widget's commands, and compares each row with what the page itself says its media is doing:
 
 ```

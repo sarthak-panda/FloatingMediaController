@@ -213,6 +213,7 @@ public sealed class SessionViewModel : ObservableObject
         {
             if (SetProperty(ref _icon, value))
             {
+                WhenLoaded(value);
                 RaiseImageProperties();
             }
         }
@@ -226,6 +227,7 @@ public sealed class SessionViewModel : ObservableObject
         {
             if (SetProperty(ref _artwork, value))
             {
+                WhenLoaded(value);
                 RaiseImageProperties();
             }
         }
@@ -247,7 +249,21 @@ public sealed class SessionViewModel : ObservableObject
         }
     }
 
-    public bool ShowArtwork => _thumbnailsEnabled && _artwork is not null;
+    public bool ShowArtwork => _thumbnailsEnabled && IconService.IsLoaded(_artwork);
+
+    /// <summary>The first letter stands in for an icon that is missing, still loading, or could not be loaded.</summary>
+    public bool ShowMonogram => !ShowArtwork && !IconService.IsLoaded(_icon);
+
+    /// <summary>Images from the web arrive later, or not at all.</summary>
+    private void WhenLoaded(ImageSource? image)
+    {
+        if (image is System.Windows.Media.Imaging.BitmapImage { IsFrozen: false, IsDownloading: true } bitmap)
+        {
+            bitmap.DownloadCompleted += (_, _) => RaiseImageProperties();
+            bitmap.DownloadFailed += (_, _) => RaiseImageProperties();
+            bitmap.DecodeFailed += (_, _) => RaiseImageProperties();
+        }
+    }
 
     /// <summary>The small identity icon shown in the row's image slot when no artwork is shown.</summary>
     public ImageSource? DisplayIcon => ShowArtwork ? null : _icon;
@@ -275,6 +291,7 @@ public sealed class SessionViewModel : ObservableObject
     private void RaiseImageProperties()
     {
         OnPropertyChanged(nameof(ShowArtwork));
+        OnPropertyChanged(nameof(ShowMonogram));
         OnPropertyChanged(nameof(DisplayIcon));
         OnPropertyChanged(nameof(BadgeIcon));
     }

@@ -12,6 +12,12 @@ internal static class IconService
 {
     private static readonly Dictionary<string, ImageSource?> Cache = new(StringComparer.OrdinalIgnoreCase);
 
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ImageSource, object> Failed = new();
+
+    /// <summary>Is there really a picture to show? One from the web may still be on its way, or have failed.</summary>
+    public static bool IsLoaded(ImageSource? image) =>
+        image is not null && !Failed.TryGetValue(image, out _) && image is not BitmapSource { IsFrozen: false, IsDownloading: true };
+
     public static ImageSource? FromExe(string? exePath)
     {
         if (string.IsNullOrEmpty(exePath))
@@ -116,6 +122,8 @@ internal static class IconService
                 bitmap.DecodePixelWidth = decodeWidth;
                 bitmap.CacheOption = BitmapCacheOption.OnLoad;
                 bitmap.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+                bitmap.DownloadFailed += (_, _) => Failed.AddOrUpdate(bitmap, true);
+                bitmap.DecodeFailed += (_, _) => Failed.AddOrUpdate(bitmap, true);
                 bitmap.EndInit();
                 result = bitmap;
             }

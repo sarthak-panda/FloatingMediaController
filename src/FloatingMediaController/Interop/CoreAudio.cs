@@ -344,6 +344,15 @@ internal interface IAudioSessionControl2
 }
 
 [ComImport]
+[Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IAudioMeterInformation
+{
+    [PreserveSig]
+    int GetPeakValue(out float peak);
+}
+
+[ComImport]
 [Guid("87CE5498-68D6-44E5-9215-6F24ADEE1F59")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface ISimpleAudioVolume

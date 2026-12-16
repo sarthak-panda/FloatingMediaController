@@ -23,12 +23,18 @@
   ];
   const tracked = new Set();
   const touched = new WeakSet(); // elements the user controlled through the widget
+  const SHORT_S = 20; // a sound shorter than this is a message sound (see isPassingSound)
+  const SHORT_LOOP_S = 60;
+  const PASSING_MS = 2500;
+  const startedAt = new WeakMap(); // element -> when it last started
   const started = new WeakSet(); // elements that really started (see onMediaEvent), even if paused at once
   const gains = new WeakMap(); // element -> GainNode (Web Audio fallback)
   let primary = null;
   let reportTimer = 0;
   let lastReport = "";
   let lastSkip = ""; // previous/next availability in the last report; empty while no media is reported
+  let lastCall = false; // was there a call at the last report?
+  let lastHeard; // …and could it be heard (Firefox)?
   let alive = true;
 
   const PAGE = Math.random().toString(36).slice(2); // this load of the page
@@ -52,6 +58,10 @@
   function track(el) {
     if (!(el instanceof HTMLMediaElement)) return;
     tracked.add(el);
+    if (!el.paused && !startedAt.has(el)) {
+      startedAt.set(el, Date.now()); // found while it plays: "playing" may have come and gone
+      setTimeout(scheduleReport, PASSING_MS + 50);
+    }
     if (!el.isConnected && !detached.includes(el)) {
       detached.push(el);
       if (detached.length > MAX_DETACHED) {
@@ -157,7 +167,66 @@
     if (!hasPlayed) return false;
     if (el.muted && el.loop && !touched.has(el)) return false; // background hero videos
     if (el.tagName === "VIDEO" && el.videoWidth > 0 && el.videoWidth < 32) return false; // pixel trackers
-    return true;
+    if (isCallAudio(el)) return isLiveCall(el);
+    return !isPassingSound(el);
+  }
+
+  /** Is there something to hear in this stream? Pages leave the player of a call that is over as it is. */
+  function isLiveCall(el) {
+    if (el.paused || el.ended || (el.muted && !touched.has(el))) return false; // muted by the page: your own camera
+    return el.srcObject.getAudioTracks().some((t) => t.readyState === "live");
+  }
+
+  // Chrome and Edge say whether a tab can be heard. Firefox does too, but leaves out calls: there, listen to the stream.
+  const LISTEN = /\bFirefox\//.test(navigator.userAgent);
+  const meters = new Map(); // element -> { stream, ctx, analyser, data, since, heard }
+
+  /** Was there anything to hear in this call in the last seconds? Undefined where the browser can tell (or not yet known). */
+  function hears(el) {
+    if (!LISTEN) return undefined;
+    let m = meters.get(el);
+    if (m && m.stream !== el.srcObject) {
+      closeMeter(el);
+      m = null;
+    }
+    if (!m) {
+      m = { stream: el.srcObject, since: Date.now(), heard: 0 };
+      meters.set(el, m);
+      try {
+        m.ctx = new AudioContext();
+        m.analyser = m.ctx.createAnalyser();
+        m.analyser.fftSize = 32768; // most of a second
+        m.data = new Float32Array(m.analyser.fftSize);
+        m.ctx.createMediaStreamSource(m.stream).connect(m.analyser); // and no further: it is not played twice
+        m.ctx.resume().catch(() => {});
+      } catch (_) {
+        m.analyser = null;
+      }
+    }
+    if (!m.analyser || m.ctx.state !== "running") return Date.now() - m.since > 3000; // cannot listen: believe the call
+    m.analyser.getFloatTimeDomainData(m.data);
+    if (m.data.some((v) => Math.abs(v) > 0.0005)) m.heard = Date.now();
+    return Date.now() - m.heard < 4000;
+  }
+
+  function closeMeter(el) {
+    const m = meters.get(el);
+    meters.delete(el);
+    if (m && m.ctx) m.ctx.close().catch(() => {});
+  }
+
+  /**
+   * Message sounds and ringtones: nothing anyone would want to play again. They are not listed once they stop, and while
+   * they play only if they go on for a moment (a phone that rings). What was controlled from the widget stays.
+   */
+  function isPassingSound(el) {
+    if (!(el instanceof HTMLAudioElement) || el.controls || touched.has(el) || want) return false;
+    const md = navigator.mediaSession && navigator.mediaSession.metadata;
+    if (md && md.title) return false;
+    // No length: nothing is loaded (any more), or it is a live stream, which counts for as long as it has played.
+    const length = Number.isFinite(el.duration) ? el.duration : el.duration === Infinity ? el.currentTime : 0;
+    if (length >= (el.loop ? SHORT_LOOP_S : SHORT_S)) return false;
+    return el.paused || el.ended || Date.now() - (startedAt.get(el) ?? Date.now()) < PASSING_MS;
   }
 
   function pickPrimary() {
@@ -305,6 +374,8 @@
       /* ignore */
     }
     const level = levelOf(el);
+    const call = isCallAudio(el);
+    if (call) lastHeard = hears(el);
     const duration = Number.isFinite(el.duration) && el.duration > 0 ? Math.round(el.duration * 10) / 10 : null;
     return {
       hasMedia: true,
@@ -319,7 +390,8 @@
       canPrevious: canSkip("previous"),
       canNext: canSkip("next"),
       artwork: artworkOf(el),
-      kind: isCallAudio(el) ? "call" : "media",
+      kind: call ? "call" : "media",
+      audible: call ? lastHeard : undefined,
       id: idOf(el),
     };
   }
@@ -333,6 +405,7 @@
     if (!force && serialized === lastReport) return;
     lastReport = serialized;
     lastSkip = state.hasMedia ? `${state.canPrevious}|${state.canNext}` : "";
+    lastCall = [...tracked].some((e) => isCallAudio(e) && isCandidate(e));
     try {
       const p = chrome.runtime.sendMessage({ type: "fmc:state", state, woke: !!woke, match: el && want ? matchOf(el) : undefined });
       if (p && p.catch) p.catch(() => {});
@@ -345,7 +418,12 @@
   // Players enable and disable their previous/next buttons without any media event (YouTube enables "previous"
   // a few seconds into a playlist's first track), so look again now and then while media is listed.
   const skipTimer = setInterval(() => {
-    if (!alive || !lastSkip) return;
+    if (!alive) return;
+    // Nothing is fired when the other side joins or leaves a call that the page's player is already connected to.
+    const call = [...tracked].find((el) => isCallAudio(el) && isCandidate(el));
+    if (!!call !== lastCall || (call && hears(call) !== lastHeard)) scheduleReport();
+    for (const el of [...meters.keys()]) if (el !== call) closeMeter(el);
+    if (!lastSkip) return;
     if (`${canSkip("previous")}|${canSkip("next")}` !== lastSkip) scheduleReport();
   }, 1500);
 
@@ -373,8 +451,13 @@
       if (Date.now() < later.until && el.currentTime < later.position) el.currentTime = later.position;
       later = null;
     }
+    if (event.type === "playing" && !(el.loop && startedAt.has(el))) {
+      startedAt.set(el, Date.now());
+      setTimeout(scheduleReport, PASSING_MS + 50); // it may be worth listing by then
+    }
+    if (event.type === "pause" || event.type === "emptied") startedAt.delete(el);
     if (event.type === "playing" || (event.type === "play" && document.visibilityState === "visible")) {
-      primary = el;
+      if (!isCallAudio(el) || isCandidate(el)) primary = el;
       started.add(el);
     }
     if (event.type === "loadedmetadata" || event.type === "play" || event.type === "playing") {
@@ -819,13 +902,16 @@
 
     switch (msg.cmd) {
       case "togglePlay":
+        if (el) touched.add(el);
         if (el) el.paused ? safePlay(el) : el.pause();
         break;
       case "play":
+        if (el) touched.add(el);
         if (el) safePlay(el);
         break;
       case "pause":
-        for (const m of tracked) if (!m.paused) m.pause();
+        if (el) touched.add(el);
+        for (const m of tracked) if (!m.paused && !isCallAudio(m)) m.pause();
         break;
       case "setVolume":
         levelBeforeMute = 0; // a level chosen while muted wins over the one before
@@ -883,6 +969,7 @@
     if (!alive) return [];
     alive = false;
     clearInterval(skipTimer);
+    [...meters.keys()].forEach(closeMeter);
     clearTimeout(reportTimer);
     reportTimer = 0;
     if (window.__fmcBridgeShutdown === shutdown) window.__fmcBridgeShutdown = undefined;

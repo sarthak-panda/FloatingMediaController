@@ -58,7 +58,9 @@ A combination must include Ctrl, Alt or Win (F13–F24 may stand alone). Combina
 | **Calls in a browser**: Google Meet, Teams/Zoom/Webex on the web, any WebRTC call | the tab, *… • call audio* | volume and mute only |
 | Any other app making sound (games…) | *Playing audio • no media controls* | volume and mute |
 
-Apps without media controls appear after 1.5 s of continuous sound, so notification blips never show, and leave 6 s after they go quiet.
+Apps without media controls appear after a few seconds of sound you could really hear, so notification sounds and apps that only keep their sound output open never show. They leave 6 to 15 seconds after they go quiet; a call or a virtual machine may be silent for a minute.
+
+A call in a browser is listed once it has been heard for about six seconds, until it ends or has been silent for a minute. While you have muted it here, it stays.
 
 **Calls are never interrupted.** They have no play button. **Pause all** and **Mute all** skip them, and the widget never touches the microphone or other capture devices. The volume slider on a call row only changes that app's own playback level, as the Windows volume mixer does.
 

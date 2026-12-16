@@ -246,6 +246,7 @@ function toWire(tabId, entry) {
   const primary = primaryFrame(entry);
   if (!primary) return null;
   const s = primary.state;
+  if (s.kind === "call" && !isHeard(entry, s)) return null;
   const silent = !!entry.asleep || !!entry.waking || !!entry.idle || !!entry.needsTab;
   return {
     tabId,
@@ -272,8 +273,49 @@ function toWire(tabId, entry) {
 function sendTab(tabId) {
   const entry = tabs.get(tabId);
   keepSleepers();
-  const tab = entry && toWire(tabId, entry);
+  if (!entry) return;
+  const tab = toWire(tabId, entry);
   if (tab) send({ type: "tab", tab });
+  else if (entry.listed) sendRemoved(tabId);
+  entry.listed = !!tab;
+}
+
+// ------------------------------------------------------------------ calls
+// A live stream in a player is not yet a call: pages also keep one open with nothing in it. The browser knows whether the
+// tab can be heard. A call is listed once it has been heard for a moment (a message sound is shorter), and until it has been
+// silent for a while. Muted or turned down from the widget it stays: it could not be turned up again otherwise.
+
+const CALL_HEARD_MS = 6000; // Firefox calls a tab audible for four seconds after a ping of one
+const CALL_QUIET_MS = 60000;
+
+function isHeard(entry, state) {
+  if (entry.asleep || entry.waking || state.paused) return false; // a call does not go on in a page that does not run
+  return !!entry.call && (entry.audible || !!state.muted || state.volume === 0 || Date.now() - entry.quietSince < CALL_QUIET_MS);
+}
+
+/** Something about the tab's sound changed, or enough time has passed: is it a call now, or no longer? */
+function checkCall(tabId, audible) {
+  const entry = tabs.get(tabId);
+  const primary = entry && primaryFrame(entry);
+  if (!primary || primary.state.kind !== "call") {
+    if (entry) entry.call = false;
+    return;
+  }
+  if (audible !== undefined && primary.state.audible !== undefined) audible = primary.state.audible; // Firefox: the page listens
+  const now = Date.now(), silenced = !!primary.state.muted || primary.state.volume === 0;
+  if (audible !== undefined && audible !== entry.audible) {
+    entry.audible = audible;
+    if (audible) entry.heardSince = now;
+    else entry.quietSince = now;
+  }
+  if (silenced) entry.quietSince = now; // from here on it has to be heard again
+  if (entry.audible && now - entry.heardSince >= CALL_HEARD_MS) entry.call = true;
+  else if (!entry.audible && !silenced && now - entry.quietSince >= CALL_QUIET_MS) entry.call = false;
+  clearTimeout(entry.callTimer);
+  const left = entry.audible ? (entry.call ? 0 : entry.heardSince + CALL_HEARD_MS - now)
+    : entry.call && !silenced ? entry.quietSince + CALL_QUIET_MS - now : 0;
+  if (left > 0) entry.callTimer = setTimeout(() => checkCall(tabId), left + 50);
+  if (!!entry.listed !== !!toWire(tabId, entry)) sendTab(tabId);
 }
 
 function sendRemoved(tabId) {
@@ -284,6 +326,7 @@ function sendSnapshot() {
   const list = [];
   for (const [tabId, entry] of tabs) {
     const tab = toWire(tabId, entry);
+    entry.listed = !!tab;
     if (tab) list.push(tab);
   }
   send({ type: "snapshot", tabs: list });
@@ -401,6 +444,7 @@ function onPageMessage(msg, sender) {
   entry.url = sender.tab.url;
   entry.favIconUrl = sender.tab.favIconUrl;
   entry.frames.set(frameId, { ...state, ts: Date.now() });
+  checkCall(tabId, state.audible ?? !!sender.tab.audible);
   sendTab(tabId);
   refreshSiteIcon(tabId, entry);
   if (intent) {
@@ -801,6 +845,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     chrome.tabs.sendMessage(tabId, { type: "fmc:cmd", cmd: "report" }).catch(() => {});
     return;
   }
+  if (changeInfo.audible !== undefined) checkCall(tabId, changeInfo.audible);
   if (entry.asleep || entry.waking) return; // a page being loaded again: its address as title, no icon
   if (changeInfo.title !== undefined || changeInfo.favIconUrl !== undefined || changeInfo.url !== undefined) {
     entry.title = tab.title;
