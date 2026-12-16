@@ -35,6 +35,8 @@ It works with YouTube, Spotify, Twitch, Apple Music, VLC and many more. Games, c
 
 Needs Windows 11, or Windows 10 version 2004 or later. On an ARM PC, pick the `win-arm64` file and install the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
 
+**On Linux?** Try the [Linux beta](https://github.com/sarthak-panda/FloatingMediaController-Linux); it works with the same browser extension.
+
 ## Make it yours
 
 Seven colour themes, adjustable opacity, album art on or off, and a glass effect on Windows 11.
