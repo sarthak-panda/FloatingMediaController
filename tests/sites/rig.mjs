@@ -36,12 +36,12 @@ const listen = (server) => new Promise((r) => server.listen(0, "127.0.0.1", () =
 // ---------------------------------------------------------------- pages
 
 /** A quiet tone of the given length. Its length is also what tells one track from another. */
-function tone(seconds) {
+function tone(seconds, loudness) {
   const rate = 8000, samples = Math.round(rate * seconds), wav = Buffer.alloc(44 + samples);
   wav.write("RIFF", 0); wav.writeUInt32LE(36 + samples, 4); wav.write("WAVEfmt ", 8); wav.writeUInt32LE(16, 16);
   wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(rate, 24); wav.writeUInt32LE(rate, 28);
   wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34); wav.write("data", 36); wav.writeUInt32LE(samples, 40);
-  for (let i = 0; i < samples; i++) wav[44 + i] = 128 + Math.round(Math.sin((i * 440 * 2 * Math.PI) / rate) * 12);
+  for (let i = 0; i < samples; i++) wav[44 + i] = 128 + Math.round(Math.sin((i * 440 * 2 * Math.PI) / rate) * loudness);
   return wav;
 }
 const tones = new Map();
@@ -59,6 +59,28 @@ const BEACON = `<script>(() => {
   clock.onmessage = tell;
   for (const type of ['playing', 'pause']) { document.addEventListener(type, tell, true); }
 })()</script>`;
+
+// Does something a while after the sound really began, however long that took.
+const AFTER = (el, ms, what) => `${el}.addEventListener('timeupdate', function begun() { if (!${el}.currentTime) return;
+    ${el}.removeEventListener('timeupdate', begun); setTimeout(() => { ${what} }, ${ms}); });`;
+const RING = (then) => `<script>const a = __add(new Audio('/tone.wav?s=3')); a.dataset.id = 'ring'; a.loop = true; a.play().catch(() => {}); ${then}</script>`;
+const STREAM = (level, then) => `<audio data-id=call></audio><script>
+    const ctx = new AudioContext(), tone = ctx.createOscillator(), gain = ctx.createGain(), out = ctx.createMediaStreamDestination(), stream = out.stream;
+    gain.gain.value = ${level}; tone.connect(gain).connect(out); tone.start(); ctx.resume();
+    const el = document.querySelector('audio'); el.srcObject = stream; el.play().catch(() => {}); ${then}
+  </script>`;
+
+// A real connection, as in a call: one end of it talks to the other inside the page.
+const CALL = (level, then) => `<audio data-id=call></audio><script>(async () => {
+    const ctx = new AudioContext(), tone = ctx.createOscillator(), gain = ctx.createGain(), mic = ctx.createMediaStreamDestination();
+    gain.gain.value = ${level}; tone.connect(gain).connect(mic); tone.start(); ctx.resume();
+    const a = new RTCPeerConnection(), b = new RTCPeerConnection(), el = document.querySelector('audio');
+    a.onicecandidate = (e) => e.candidate && b.addIceCandidate(e.candidate); b.onicecandidate = (e) => e.candidate && a.addIceCandidate(e.candidate);
+    b.ontrack = (e) => { el.srcObject = e.streams[0]; el.play().catch(() => {}); };
+    a.addTrack(mic.stream.getAudioTracks()[0], mic.stream);
+    await a.setLocalDescription(await a.createOffer()); await b.setRemoteDescription(a.localDescription);
+    await b.setLocalDescription(await b.createAnswer()); await a.setRemoteDescription(b.localDescription); ${then}
+  })()</script>`;
 
 const PAGES = {
   // Starts by itself, as YouTube does.
@@ -85,12 +107,35 @@ const PAGES = {
   </script>`,
   // Sound that is never part of the page.
   detached: () => `<script>const a = __add(new Audio('/tone.wav?s=300')); a.dataset.id = 'song'; a.play().catch(() => {});</script>`,
+  // A chat site's message sound: short, never part of the page, and soon over.
+  ping: () => `<script>const ping = () => { const a = __add(new Audio('/tone.wav?s=1')); a.dataset.id = 'ping'; a.play().catch(() => {}); };
+    ping(); setInterval(ping, 15000);</script>`,
+  // The same where the sound output is slow to open (Bluetooth, a busy machine): "playing" long before it gets anywhere.
+  // Played slowly, the position falls behind the clock in the same way, on every machine.
+  slow: () => `<script>const a = __add(new Audio('/tone.wav?s=1')); a.dataset.id = 'ping'; a.playbackRate = 0.2; a.play().catch(() => {});</script>`,
+  // A call that rings and is missed. The site stops the ringtone, and may unload it.
+  ringing: () => RING(''),
+  missed: () => RING(AFTER('a', 7000, 'a.pause();')),
+  unloaded: () => RING(AFTER('a', 7000, "a.pause(); a.removeAttribute('src'); a.load();")),
+  // A voice message: longer than a ping, and worth playing again.
+  voice: () => `<script>const a = __add(new Audio('/tone.wav?s=40')); a.dataset.id = 'voice'; a.play().catch(() => {}); ${AFTER('a', 7000, 'a.pause();')}</script>`,
+  // Calls: a live stream in a media element. "call" is heard, "silent" never is (a page that keeps its sound output open).
+  call: () => CALL(0.004, ""),
+  silent: () => STREAM(0, ""),
+  // Both at once, as a chat site may do: the output is kept open, and now and then a message comes in.
+  chat: () => STREAM(0, "") + PAGES.ping(),
+  // The other side hangs up: the stream ends, and the page leaves its player as it is.
+  hangup: () => CALL(0.004, AFTER('el', 18000, 'a.close(); b.close();')),
+  // The user's own camera picture before joining: live, but there is nothing to hear.
+  camera: () => `<video data-id=self width=300 height=200 muted autoplay></video><canvas></canvas><script>
+    const c = document.querySelector('canvas'), g = c.getContext('2d'); setInterval(() => g.fillRect(Math.random() * 99, 9, 9, 9), 100);
+    document.querySelector('video').srcObject = c.captureStream(10);</script>`,
   other: () => `another tab`,
 };
 
 // ---------------------------------------------------------------- the rig
 
-export async function start({ browser = "chrome", extension = path.join(HERE, "..", "..", "extension"), headful = false, log = () => {} } = {}) {
+export async function start({ browser = "chrome", extension = path.join(HERE, "..", "..", "extension"), headful = false, mute = true, log = () => {} } = {}) {
   const exe = process.env.BROWSER_PATH || PATHS[browser]?.[process.platform];
   if (!exe || !fs.lstatSync(exe, { throwIfNoEntry: false })) throw new Error(`Browser not found: ${exe}. Set BROWSER_PATH.`);
   const firefox = browser === "firefox";
@@ -109,7 +154,7 @@ export async function start({ browser = "chrome", extension = path.join(HERE, ".
     }
     if (name === "tone.wav") {
       const seconds = Number(url.searchParams.get("s")) || 60;
-      if (!tones.has(seconds)) tones.set(seconds, tone(seconds));
+      if (!tones.has(seconds)) tones.set(seconds, tone(seconds, mute ? 12 : 1));
       const wav = tones.get(seconds), range = /bytes=(\d+)-(\d*)/.exec(req.headers.range || "");
       const from = range ? Number(range[1]) : 0, to = range && range[2] ? Number(range[2]) : wav.length - 1;
       res.writeHead(range ? 206 : 200, { "Content-Type": "audio/wav", "Accept-Ranges": "bytes", ...(range && { "Content-Range": `bytes ${from}-${to}/${wav.length}` }) });
@@ -202,8 +247,8 @@ export async function start({ browser = "chrome", extension = path.join(HERE, ".
 
   // the browser
   let child, call, marionette;
-  if (firefox) ({ child, marionette } = await startFirefox(exe, work, ext, headful));
-  else ({ child, call } = await startChromium(exe, work, ext, headful));
+  if (firefox) ({ child, marionette } = await startFirefox(exe, work, ext, headful, mute));
+  else ({ child, call } = await startChromium(exe, work, ext, headful, mute));
   if (!(await within(60000, () => hello))) { child.kill(); throw new Error("the extension never connected"); }
 
   const rig = {
@@ -252,9 +297,9 @@ export async function start({ browser = "chrome", extension = path.join(HERE, ".
   return rig;
 }
 
-async function startChromium(exe, work, ext, headful) {
+async function startChromium(exe, work, ext, headful, mute) {
   const child = spawn(exe, [...(headful ? ["--window-position=-2400,0"] : ["--headless=new"]), `--user-data-dir=${path.join(work, "profile")}`, "--remote-debugging-pipe",
-    "--enable-unsafe-extension-debugging", "--autoplay-policy=no-user-gesture-required", "--mute-audio", "--no-first-run",
+    "--enable-unsafe-extension-debugging", "--autoplay-policy=no-user-gesture-required", ...(mute ? ["--mute-audio"] : []), "--no-first-run",
     "--no-default-browser-check", "--window-size=1280,900", "--lang=en-US", "--edge-skip-compat-layer-relaunch", "about:blank"], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
   const pending = new Map();
   let nextId = 0, buf = "";
@@ -278,11 +323,11 @@ async function startChromium(exe, work, ext, headful) {
   return { child, call };
 }
 
-async function startFirefox(exe, work, ext, headful) {
+async function startFirefox(exe, work, ext, headful, mute) {
   const profile = path.join(work, "profile"), probe = net.createServer(), port = await listen(probe);
   await new Promise((r) => probe.close(r));
   fs.mkdirSync(profile);
-  const prefs = { "marionette.port": port, "media.volume_scale": "0.0", "media.autoplay.default": 0, "browser.shell.checkDefaultBrowser": false,
+  const prefs = { "marionette.port": port, ...(mute && { "media.volume_scale": "0.0" }), "media.autoplay.default": 0, "browser.shell.checkDefaultBrowser": false,
     "browser.aboutwelcome.enabled": false, "datareporting.policy.dataSubmissionEnabled": false, "toolkit.telemetry.reportingpolicy.firstRun": false,
     "browser.startup.page": 0, "browser.sessionstore.resume_from_crash": false, "app.update.auto": false, "app.normandy.enabled": false,
     "extensions.originControls.grantByDefault": true, ...JSON.parse(process.env.FIREFOX_PREFS || "{}") };

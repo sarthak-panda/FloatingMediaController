@@ -173,6 +173,11 @@ internal static class SiteNames
         ["dailymotion.com"] = "Dailymotion",
         ["jiosaavn.com"] = "JioSaavn",
         ["gaana.com"] = "Gaana",
+        ["web.whatsapp.com"] = "WhatsApp",
+        ["web.telegram.org"] = "Telegram",
+        ["discord.com"] = "Discord",
+        ["app.slack.com"] = "Slack",
+        ["x.com"] = "X",
     };
 
     public static string FromUrl(string? url)
@@ -481,6 +486,13 @@ internal static class AudioSourceCatalog
             : (SourceCategory.App, AppIdentity.DisplayName(processName, exePath));
     }
 
+    /// <summary>
+    /// What is left of a call or of its ringtone: nothing plays, and there is nothing to play. Extensions before 1.6.2
+    /// keep reporting it for as long as the page is open.
+    /// </summary>
+    public static bool IsCallOver(BrowserTabSnapshot tab) =>
+        tab.Paused && tab.Timeline is null && (tab.IsCall || MeetingSite(tab.Url) is not null);
+
     /// <summary>Meeting sites, recognised by host name, for browser tabs.</summary>
     public static string? MeetingSite(string? url)
     {
@@ -499,5 +511,52 @@ internal static class AudioSourceCatalog
             "discord.com" or "app.slack.com" or "web.whatsapp.com" or "meet.jit.si" or "whereby.com" => SiteNames.FromUrl(url),
             _ => null,
         };
+    }
+}
+
+/// <summary>
+/// Which apps without media controls to list: those that can be heard. They appear after a moment of continuous sound, so
+/// that notification sounds never show, and stay for a while after it stops.
+/// </summary>
+internal sealed class SoundingApps
+{
+    private readonly Dictionary<string, (DateTime First, DateTime Last, bool Shown)> _apps = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>How many apps are sounding or only just stopped: while there are any, time alone can change the list.</summary>
+    public int Count => _apps.Count;
+
+    /// <summary>On top of <see cref="SoundMeter.Hold"/>. A tab is listed by the extension, so a whole browser waits longer.</summary>
+    internal static TimeSpan AppearAfter(bool isBrowser) => TimeSpan.FromSeconds(isBrowser ? 5 : 2.5);
+
+    /// <summary>Nobody speaks all the time in a call; a game or a player may pause between two pieces.</summary>
+    internal static TimeSpan Linger(SourceCategory category, bool streamOpen) => TimeSpan.FromSeconds(
+        !streamOpen ? 6 : category is SourceCategory.Call or SourceCategory.Virtual ? 60 : 15);
+
+    /// <summary>Takes what an app does now and says whether to list it.</summary>
+    public bool Update(string key, bool sounding, bool streamOpen, SourceCategory category, bool isBrowser, DateTime now)
+    {
+        var known = _apps.TryGetValue(key, out var app);
+        if (sounding)
+        {
+            var first = known ? app.First : now;
+            _apps[key] = app = (first, now, app.Shown || now - first >= AppearAfter(isBrowser));
+            return app.Shown;
+        }
+
+        if (known && app.Shown && now - app.Last < Linger(category, streamOpen))
+        {
+            return true;
+        }
+
+        _apps.Remove(key);
+        return false;
+    }
+
+    public void KeepOnly(IReadOnlySet<string> keys)
+    {
+        foreach (var gone in _apps.Keys.Where(k => !keys.Contains(k)).ToList())
+        {
+            _apps.Remove(gone);
+        }
     }
 }

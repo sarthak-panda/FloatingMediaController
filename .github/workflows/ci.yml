@@ -105,6 +105,32 @@ jobs:
           BROWSER: ${{ matrix.browser }}
         run: node tests/sites/sleep-test.mjs
 
+  false-rows:
+    name: No false rows (${{ matrix.browser }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chrome, firefox]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Add a sound output # the runner has none, and these tests are about what can be heard
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq pulseaudio
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink
+
+      - name: Look for rows that should not be there
+        env:
+          BROWSER: ${{ matrix.browser }}
+        run: node tests/sites/rows-test.mjs
+
   build:
     name: Windows app (build, test, publish)
     runs-on: windows-latest

@@ -39,10 +39,11 @@
                     </Grid.RowDefinitions>
 
                     <!-- Artwork (thumbnails on and available) with the source's icon as a badge; otherwise the
-                         source's own icon: the site's favicon for a tab, the app's icon for an app. Monogram underneath. -->
+                         source's own icon: the site's favicon for a tab, the app's icon for an app. The first letter only while there is no icon. -->
                     <Grid Grid.RowSpan="3" Width="30" Height="30" Margin="0,2,10,0" VerticalAlignment="Top">
                         <Border CornerRadius="7" Background="{DynamicResource HoverBrush}">
                             <TextBlock Text="{Binding Monogram}" FontWeight="SemiBold" FontSize="13"
+                                       Visibility="{Binding ShowMonogram, Converter={StaticResource BoolToVisibility}}"
                                        Foreground="{DynamicResource TextSecondaryBrush}"
                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>

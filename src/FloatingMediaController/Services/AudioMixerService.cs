@@ -12,7 +12,14 @@ public sealed record AudioSessionSnapshot(
     string? ExePath,
     float Volume,
     bool IsMuted,
-    bool IsActive);
+    bool IsActive)
+{
+    /// <summary>
+    /// There is something to hear. IsActive only says that a stream is open: browsers, call apps and games keep one
+    /// open with nothing in it. Only known for the processes given to <see cref="AudioMixerService.Listen"/>.
+    /// </summary>
+    public bool IsSounding { get; init; }
+}
 
 /// <summary>An output device that is plugged in and enabled.</summary>
 public sealed record OutputDevice(string Id, string Name);
@@ -33,7 +40,8 @@ public sealed record SystemOutput(bool IsMuted, float Volume)
 /// <summary>
 /// Per-application volume via Windows Core Audio (the same sessions the Windows Volume Mixer shows).
 /// All COM objects live on one dedicated MTA thread; notifications are event-driven
-/// (IMMNotificationClient, IAudioSessionNotification, IAudioSessionEvents) — nothing polls.
+/// (IMMNotificationClient, IAudioSessionNotification, IAudioSessionEvents). Only the sound level has no event: it is
+/// read four times a second, for the few processes whose row depends on it and only while they have a stream open.
 /// </summary>
 public sealed class AudioMixerService : IDisposable
 {
@@ -51,6 +59,9 @@ public sealed class AudioMixerService : IDisposable
     private EndpointVolumeClient? _outputClient;
     private SystemOutput? _lastOutput;
     private bool _notifyQueued; // worker thread only
+    private HashSet<uint> _listenTo = new(); // worker thread only
+    private readonly Timer _meterTimer;
+    private bool _metering; // worker thread only
     private volatile bool _disposed;
 
     /// <summary>Raised on the audio worker thread with a full snapshot after any change.</summary>
@@ -62,7 +73,16 @@ public sealed class AudioMixerService : IDisposable
     /// <summary>Raised on the audio worker thread when an output device comes or goes, or another becomes the default.</summary>
     public event Action<OutputDevices>? DevicesChanged;
 
+    public AudioMixerService() => _meterTimer = new Timer(_ => Post(ReadMeters));
+
     public void Start() => Post(Initialize);
+
+    /// <summary>Chooses the processes whose sound level is watched (see <see cref="AudioSessionSnapshot.IsSounding"/>).</summary>
+    public void Listen(IReadOnlyCollection<uint> processIds) => Post(() =>
+    {
+        _listenTo = new HashSet<uint>(processIds);
+        UpdateMetering();
+    });
 
     /// <summary>Forgets every device and session and lists them again. Levels set from the widget are kept.</summary>
     public void Refresh() => Post(() =>
@@ -496,6 +516,31 @@ public sealed class AudioMixerService : IDisposable
         }
     }
 
+    private void UpdateMetering()
+    {
+        var needed = _sessions.Values.Any(s => s.State == AudioSessionState.Active && _listenTo.Contains(s.ProcessId));
+        if (needed != _metering)
+        {
+            _metering = needed;
+            _meterTimer.Change(needed ? TimeSpan.Zero : Timeout.InfiniteTimeSpan, needed ? SoundMeter.Interval : Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void ReadMeters()
+    {
+        var changed = false;
+        foreach (var session in _sessions.Values.Where(s => _listenTo.Contains(s.ProcessId)))
+        {
+            float? peak = session.Control is IAudioMeterInformation meter && meter.GetPeakValue(out var value) >= 0 ? value : null;
+            changed |= session.Sound.Update(session.State == AudioSessionState.Active, peak, session.Muted || session.Level < 0.005f, DateTime.UtcNow);
+        }
+
+        if (changed)
+        {
+            QueueNotify();
+        }
+    }
+
     private static bool IsProcessAlive(uint processId)
     {
         try
@@ -547,6 +592,7 @@ public sealed class AudioMixerService : IDisposable
         _worker.Post(() =>
         {
             _notifyQueued = false;
+            UpdateMetering();
             var snapshot = _sessions.Values
                 .Select(s => new AudioSessionSnapshot(
                     s.Key,
@@ -556,7 +602,10 @@ public sealed class AudioMixerService : IDisposable
                     s.Process.ExePath,
                     s.Level,
                     s.Muted,
-                    s.State == AudioSessionState.Active))
+                    s.State == AudioSessionState.Active)
+                {
+                    IsSounding = s.State == AudioSessionState.Active && s.Sound.IsSounding,
+                })
                 .ToList();
             AudioUpdated?.Invoke(snapshot);
         });
@@ -599,6 +648,7 @@ public sealed class AudioMixerService : IDisposable
             return;
         }
 
+        _meterTimer.Dispose();
         _worker.Post(Cleanup);
         _disposed = true;
         _worker.Dispose();
@@ -637,6 +687,8 @@ public sealed class AudioMixerService : IDisposable
         public bool Muted { get; set; }
 
         public AudioSessionState State { get; set; }
+
+        public SoundMeter Sound { get; } = new();
 
         public SessionEventsSink? Events { get; set; }
     }
@@ -864,5 +916,48 @@ public sealed class AudioMixerService : IDisposable
             _owner.Post(_owner.RefreshDevices);
             return 0;
         }
+    }
+}
+
+/// <summary>Turns the level readings of one audio session into "there is something to hear".</summary>
+internal sealed class SoundMeter
+{
+    public static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>Speech and music have short gaps, also between two readings.</summary>
+    public static readonly TimeSpan Hold = TimeSpan.FromSeconds(1);
+
+    private const float Threshold = 0.00001f; // -100 dB: digital silence reads as exactly 0
+    private DateTime _heard;
+
+    public bool IsSounding { get; private set; }
+
+    /// <summary>Takes a reading (null: this session cannot be measured). True if the answer changed.</summary>
+    public bool Update(bool active, float? peak, bool silenced, DateTime now)
+    {
+        var before = IsSounding;
+        if (!active)
+        {
+            IsSounding = false;
+        }
+        else if (peak is null)
+        {
+            IsSounding = true; // an open stream is all there is to go by
+        }
+        else if (peak > Threshold)
+        {
+            _heard = now;
+            IsSounding = true;
+        }
+        else if (!silenced)
+        {
+            IsSounding = IsSounding && now - _heard < Hold;
+        }
+        else if (IsSounding)
+        {
+            _heard = now; // muted: it stays what it was, or its row would go and it could not be unmuted
+        }
+
+        return IsSounding != before;
     }
 }

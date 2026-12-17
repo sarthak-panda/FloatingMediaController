@@ -27,11 +27,9 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
     private readonly DispatcherTimer _progressTimer;
     private readonly HashSet<string> _unmatchedLogged = new(StringComparer.OrdinalIgnoreCase);
 
-    // Apps without media controls are listed only while they make sound: they appear after AppearAfter of
-    // continuous sound (so notification blips never show) and stay for Linger after it stops.
-    private static readonly TimeSpan AppearAfter = TimeSpan.FromSeconds(1.5);
-    private static readonly TimeSpan Linger = TimeSpan.FromSeconds(6);
-    private readonly Dictionary<string, (DateTime First, DateTime Last, bool Shown)> _activity = new(StringComparer.OrdinalIgnoreCase);
+    // Apps without media controls are listed only while they can be heard (see SoundingApps).
+    private readonly SoundingApps _sounding = new();
+    private HashSet<uint> _listeningTo = new();
     private readonly DispatcherTimer _activityTimer;
 
     private IReadOnlyList<MediaSessionSnapshot> _mediaSnapshot = Array.Empty<MediaSessionSnapshot>();
@@ -699,6 +697,7 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         var media = _mediaSnapshot;
         var audio = _audioSnapshot;
         var bridge = _bridgeState;
+        bridge = bridge with { Tabs = bridge.Tabs.Where(t => !AudioSourceCatalog.IsCallOver(t)).ToList() };
         var live = new HashSet<string>(StringComparer.Ordinal);
 
         // 1) Individual browser tabs from the extension.
@@ -766,6 +765,7 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
         var playingTabBrowsers = new HashSet<string>(
             bridge.Tabs.Where(t => !t.Paused).Select(t => BrowserIdentity.ProcessStem(t.Browser) ?? t.Browser), StringComparer.OrdinalIgnoreCase);
         var seenActivity = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var listenTo = new HashSet<uint>();
         var groups = audio
             .Where(a => !claimed.Contains(a.ProcessId) && a.ProcessId != Environment.ProcessId && !AudioSourceCatalog.IsIgnored(a.ProcessName))
             .GroupBy(a => a.ProcessName, StringComparer.OrdinalIgnoreCase);
@@ -799,7 +799,9 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
 
             var key = "app:" + group.Key.ToLowerInvariant();
             seenActivity.Add(key);
-            if (!IsAudible(key, sessions.Any(a => a.IsActive), now))
+            listenTo.UnionWith(sessions.Select(a => a.ProcessId));
+            if (!_sounding.Update(key, sessions.Any(a => a.IsSounding), sessions.Any(a => a.IsActive), category,
+                    AudioSourceCatalog.IsBrowser(group.Key), now))
             {
                 continue;
             }
@@ -809,12 +811,13 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
             ApplyOtherApp(vm, group.Key, name, category, sessions, AudioSourceCatalog.IsBrowser(group.Key));
         }
 
-        foreach (var stale in _activity.Keys.Where(k => !seenActivity.Contains(k)).ToList())
+        _sounding.KeepOnly(seenActivity);
+        _activityTimer.IsEnabled = _sounding.Count > 0;
+        if (!listenTo.SetEquals(_listeningTo))
         {
-            _activity.Remove(stale);
+            _listeningTo = listenTo;
+            _audio.Listen(listenTo);
         }
-
-        _activityTimer.IsEnabled = _activity.Count > 0;
 
         foreach (var vm in Sessions)
         {
@@ -890,47 +893,11 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
     private static List<string> BrowsersWith(IEnumerable<BrowserTabSnapshot> tabs) =>
         tabs.Select(t => t.Browser).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
-    /// <summary>
-    /// True while an app without media controls should be listed: after AppearAfter of continuous sound,
-    /// until Linger after it went quiet.
-    /// </summary>
-    private bool IsAudible(string key, bool active, DateTime now)
-    {
-        _activity.TryGetValue(key, out var a);
-        if (active)
-        {
-            if (a.First == default)
-            {
-                a.First = now;
-            }
-
-            a.Last = now;
-        }
-        else if (a.First == default)
-        {
-            return false;
-        }
-
-        if (!a.Shown && active && now - a.First >= AppearAfter)
-        {
-            a.Shown = true;
-        }
-
-        if (!active && (!a.Shown || now - a.Last >= Linger))
-        {
-            _activity.Remove(key);
-            return false;
-        }
-
-        _activity[key] = a;
-        return a.Shown;
-    }
-
     private void ApplyOtherApp(SessionViewModel vm, string processName, string name, SourceCategory category,
         List<AudioSessionSnapshot> sessions, bool isBrowser)
     {
         var exe = sessions.FirstOrDefault(a => a.ExePath is not null)?.ExePath;
-        var active = sessions.Any(a => a.IsActive);
+        var active = sessions.Any(a => a.IsSounding);
         vm.Category = category;
         vm.Pids = sessions.Select(a => a.ProcessId).Distinct().ToArray();
         vm.Title = name;
@@ -980,7 +947,7 @@ public sealed class MainViewModel : ObservableObject, ISessionController, IDispo
     {
         var site = SiteNames.FromUrl(tab.Url);
         var meeting = AudioSourceCatalog.MeetingSite(tab.Url);
-        var isCall = tab.IsCall || meeting is not null && tab.Timeline is null;
+        var isCall = tab.IsCall;
         vm.Category = isCall ? SourceCategory.Call : SourceCategory.Media;
         vm.ConnectionId = tab.ConnectionId;
         vm.TabId = tab.TabId;

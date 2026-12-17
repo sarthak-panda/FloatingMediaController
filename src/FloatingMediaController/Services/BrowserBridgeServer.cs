@@ -463,28 +463,16 @@ public sealed class BrowserBridgeServer : IDisposable
 
             foreach (var tab in connection.SnapshotTabs())
             {
-                tabs.Add(new BrowserTabSnapshot(
-                    $"{connection.Id}:{tab.TabId}",
-                    connection.Id,
-                    tab.TabId,
-                    browser,
-                    tab.Title,
-                    tab.Url,
-                    tab.FavIconUrl,
-                    tab.Paused,
-                    tab.Volume,
-                    tab.Muted,
-                    tab.Timeline,
-                    tab.CanPrevious,
-                    tab.CanNext,
-                    tab.Sleep,
-                    tab.Artwork,
-                    tab.IsCall));
+                tabs.Add(ToSnapshot(connection.Id, browser, tab));
             }
         }
 
         return new BridgeState(tabs, browsers);
     }
+
+    internal static BrowserTabSnapshot ToSnapshot(int connectionId, string browser, TabState tab) => new(
+        $"{connectionId}:{tab.TabId}", connectionId, tab.TabId, browser, tab.Title, tab.Url, tab.FavIconUrl, tab.Paused, tab.Volume,
+        tab.Muted, tab.Timeline, tab.CanPrevious, tab.CanNext, tab.Sleep, tab.Artwork, tab.IsCall);
 
     // ---------------------------------------------------------------- handshake helpers (unit tested)
 
